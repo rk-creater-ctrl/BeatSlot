@@ -1,0 +1,156 @@
+"""Pydantic schemas describing extracted video templates and slot replacements."""
+
+from __future__ import annotations
+
+from typing import Literal, Optional
+from pydantic import BaseModel, Field
+
+
+AnimationType = Literal[
+    "static",
+    "zoom_in",
+    "zoom_out",
+    "pan_left",
+    "pan_right",
+    "pan_up",
+    "pan_down",
+    "ken_burns",
+    "rotate_cw",
+    "rotate_ccw",
+    "shake",
+]
+
+TransitionType = Literal[
+    "cut",
+    "crossfade",
+    "flash_white",
+    "fade_black",
+    "slide_left",
+    "slide_right",
+    "slide_up",
+    "slide_down",
+    "whip_pan",
+    "zoom_in",
+    "glitch",
+]
+
+
+class AnimationSpec(BaseModel):
+    type: AnimationType = "static"
+    startScale: float = 1.0
+    endScale: float = 1.0
+    startX: float = 0.0
+    endX: float = 0.0
+    startY: float = 0.0
+    endY: float = 0.0
+    startRotation: float = 0.0
+    endRotation: float = 0.0
+    shakeIntensity: float = 0.0
+    shakeFrequency: float = 12.0
+    easing: Literal["linear", "ease_in_out", "ease_out"] = "ease_in_out"
+
+
+class TransitionSpec(BaseModel):
+    type: TransitionType = "cut"
+    duration: float = 0.0
+
+
+class ColorGradeSpec(BaseModel):
+    brightness: float = 0.0
+    contrast: float = 1.0
+    saturation: float = 1.0
+    warmth: float = 0.0
+    vignette: float = 0.0
+
+
+class EffectsSpec(BaseModel):
+    colorGrade: ColorGradeSpec = Field(default_factory=ColorGradeSpec)
+    beatPulse: float = 0.0
+    glitchIntensity: float = 0.0
+    motionBlur: float = 0.0
+    letterboxRatio: float = 0.0
+
+
+class SlotReplacement(BaseModel):
+    filename: str
+    mediaType: Literal["image", "video"]
+    url: str
+    blobUrl: Optional[str] = None
+    trimStart: float = 0.0
+
+
+class SlotSpec(BaseModel):
+    id: str
+    index: int
+    startTime: float
+    endTime: float
+    duration: float
+    thumbnailUrl: str
+    animation: AnimationSpec = Field(default_factory=AnimationSpec)
+    transitionIn: TransitionSpec = Field(default_factory=TransitionSpec)
+    transitionOut: TransitionSpec = Field(default_factory=TransitionSpec)
+    effects: EffectsSpec = Field(default_factory=EffectsSpec)
+    detectedLabels: list[str] = Field(default_factory=list)
+    replacement: Optional[SlotReplacement] = None
+
+
+class VideoMeta(BaseModel):
+    width: int
+    height: int
+    fps: float
+    duration: float
+    aspectRatio: str
+    hasAudio: bool
+    audioUrl: Optional[str] = None
+    bpm: float = 0.0
+    beats: list[float] = Field(default_factory=list)
+    beatSynced: bool = False
+
+
+class VideoTemplate(BaseModel):
+    projectId: str
+    name: str
+    sourceVideoUrl: str
+    sourceBlobUrl: Optional[str] = None
+    customAudioUrl: Optional[str] = None
+    customAudioBlobUrl: Optional[str] = None
+    createdAt: str
+    meta: VideoMeta
+    slots: list[SlotSpec] = Field(default_factory=list)
+    summaryTags: list[str] = Field(default_factory=list)
+
+
+class SlotOverridePatch(BaseModel):
+    animation: Optional[AnimationSpec] = None
+    transitionIn: Optional[TransitionSpec] = None
+    effects: Optional[EffectsSpec] = None
+
+
+class AnalyzeBlobRequest(BaseModel):
+    blobUrl: str
+    filename: str = "reference.mp4"
+    name: Optional[str] = None
+
+
+class RegisterSlotBlobItem(BaseModel):
+    slotId: Optional[str] = None
+    blobUrl: str
+    filename: str
+    contentType: Optional[str] = None
+    trimStart: float = 0.0
+
+
+class RegisterBulkSlotBlobsRequest(BaseModel):
+    items: list[RegisterSlotBlobItem]
+
+
+class RegisterAudioBlobRequest(BaseModel):
+    blobUrl: str
+    filename: str
+
+
+class RenderRequest(BaseModel):
+    audioMode: Literal["reference", "custom", "mute"] = "reference"
+    customAudioFilename: Optional[str] = None
+    maxWidth: Optional[int] = None
+    slotOverrides: dict[str, SlotOverridePatch] = Field(default_factory=dict)

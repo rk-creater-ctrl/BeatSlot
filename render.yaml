@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: tracecut-video-template-maker
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: VTM_ANALYSIS_MAX_WIDTH
+        value: "420"
+      - key: VTM_EXPORT_MAX_WIDTH
+        value: "720"
+      - key: VTM_MAX_UPLOAD_MB
+        value: "100"
+      - key: VTM_CORS_ORIGINS
+        value: "*"

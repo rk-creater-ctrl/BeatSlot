@@ -1,0 +1,9 @@
+fastapi>=0.115.0,<1.0.0
+uvicorn[standard]>=0.30.0,<1.0.0
+python-multipart>=0.0.9
+pydantic>=2.7.0,<3.0.0
+opencv-python-headless>=4.10.0,<5.0.0
+numpy>=1.26.0,<3.0.0
+vercel-blob>=0.6.4,<0.7.0
+pytest>=8.0.0
+httpx2>=2.18.0
