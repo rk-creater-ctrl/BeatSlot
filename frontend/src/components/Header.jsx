@@ -8,7 +8,7 @@ export default function Header({ hasProject, onReset }) {
           <Film size={20} />
         </div>
         <div>
-          <div className="brand-title">TraceCut Studio</div>
+          <div className="brand-title">BeatSlot Studio</div>
           <div className="brand-sub">
             100% Offline CV Video Template Extractor &amp; Slot Replacer
           </div>

@@ -53,7 +53,7 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".ogg"}
 
-app = FastAPI(title="TraceCut — Video Template Maker API", version="2.0.0")
+app = FastAPI(title="BeatSlot — Video Template Maker API", version="2.0.0")
 
 cors_origins_env = os.getenv("VTM_CORS_ORIGINS", "*").strip()
 cors_origins = (

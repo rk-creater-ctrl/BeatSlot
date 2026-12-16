@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: tracecut-video-template-maker
+    name: beatslot-video-template-maker
     runtime: docker
     plan: free
     healthCheckPath: /api/health

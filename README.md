@@ -1,4 +1,4 @@
-# TraceCut Studio — Offline Video Template Extractor & Slot Replacer
+# BeatSlot Studio — Offline Video Template Extractor & Slot Replacer
 
 Upload any edited video (Reels, Shorts, photo montages), automatically trace its **scene cuts, audio beats/BPM, camera animations (zoom, pan, rotation, shake), transitions (flash, fade, crossfade, slide, whip-pan, glitch), and color grading**, and drop in your own photos or videos to export a matching MP4 — **100% offline CV with zero external AI API keys required**.
 
@@ -16,7 +16,7 @@ This project uses **Vercel Services** (in Beta on all plans) defined in `vercel.
 
 1. Push this repository to GitHub (or deploy via `vercel deploy`).
 2. Create / import the project in **Vercel**.
-3. Connect a **Vercel Blob** store in your project's **Storage** tab (either Public or Private — TraceCut auto-detects the store access mode, or set `VTM_BLOB_ACCESS=public` / `private`).
+3. Connect a **Vercel Blob** store in your project's **Storage** tab (either Public or Private — BeatSlot auto-detects the store access mode, or set `VTM_BLOB_ACCESS=public` / `private`).
 4. Deploy! Vercel automatically builds `frontend/`, `blob-upload`, and `backend/` (`Dockerfile.vercel`), and routes `/api/blob/*`, `/api/*`, and `/*` together.
 
 *(Optional: you can also deploy the single container to Render using root `Dockerfile` / `render.yaml`.)*
