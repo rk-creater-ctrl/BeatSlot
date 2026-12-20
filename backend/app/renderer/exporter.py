@@ -137,7 +137,7 @@ def _resolve_slot_source(
         flip_x=slot.flipX,
         speed=slot.speed,
         trim_start=0.0,
-        fallback_start=slot.startTime,
+        fallback_start=slot.sourceStartTime if slot.sourceStartTime is not None else slot.startTime,
     )
 
 

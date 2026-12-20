@@ -43,7 +43,11 @@ function drawFittedMedia(ctx, media, w, h, fitMode, flipX) {
 }
 
 function drawSlotOnCanvas(ctx, media, slot, localT, globalT, beats, w, h) {
-  if (!media) return;
+  if (!media) {
+    ctx.fillStyle = "#111522";
+    ctx.fillRect(0, 0, w, h);
+    return;
+  }
   const anim = slot.animation;
   const eff = slot.effects;
   const cg = eff.colorGrade;
@@ -65,8 +69,7 @@ function drawSlotOnCanvas(ctx, media, slot, localT, globalT, beats, w, h) {
 
   let dx = anim.startX + (anim.endX - anim.startX) * p;
   let dy = anim.startY + (anim.endY - anim.startY) * p;
-  const angle = anim.startRotation + (anim.endRotation - anim.startRotation) * p;
-  let finalAngle = angle;
+  let finalAngle = anim.startRotation + (anim.endRotation - anim.startRotation) * p;
 
   if (anim.shakeIntensity > 0.01) {
     const f = Math.max(4, anim.shakeFrequency || 12);
@@ -135,6 +138,7 @@ function drawSlotOnCanvas(ctx, media, slot, localT, globalT, beats, w, h) {
 }
 
 function drawOverlaysOnCanvas(ctx, overlays, overlayImgs, timeSec, w, h, selectedOverlayId) {
+  const hitBoxes = [];
   for (const ov of overlays || []) {
     if (timeSec < ov.startTime || timeSec > ov.endTime) continue;
 
@@ -152,7 +156,14 @@ function drawOverlaysOnCanvas(ctx, overlays, overlayImgs, timeSec, w, h, selecte
         ctx.fillStyle = `rgba(60, 150, 255, ${(0.22 * k).toFixed(2)})`;
         ctx.fillRect(0, 0, w, h);
       } else if (ov.filterPreset === "vignette_frame") {
-        const grad = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.25, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
+        const grad = ctx.createRadialGradient(
+          w * 0.5,
+          h * 0.5,
+          Math.min(w, h) * 0.25,
+          w * 0.5,
+          h * 0.5,
+          Math.max(w, h) * 0.72
+        );
         grad.addColorStop(0, "rgba(0,0,0,0)");
         grad.addColorStop(1, `rgba(0,0,0,${(0.75 * k).toFixed(2)})`);
         ctx.fillStyle = grad;
@@ -171,7 +182,8 @@ function drawOverlaysOnCanvas(ctx, overlays, overlayImgs, timeSec, w, h, selecte
 
     if (ov.animation === "fade" && fadeDur > 0.01) {
       if (localT < fadeDur) alpha *= localT / fadeDur;
-      else if (ov.endTime - timeSec < fadeDur) alpha *= Math.max(0, (ov.endTime - timeSec) / fadeDur);
+      else if (ov.endTime - timeSec < fadeDur)
+        alpha *= Math.max(0, (ov.endTime - timeSec) / fadeDur);
     } else if (ov.animation === "pop" && fadeDur > 0.01 && localT < fadeDur) {
       const e = easeProgress(localT / fadeDur, "ease_out");
       scaleAnim = 0.65 + 0.38 * e;
@@ -192,15 +204,27 @@ function drawOverlaysOnCanvas(ctx, overlays, overlayImgs, timeSec, w, h, selecte
     ctx.scale(scaleAnim, scaleAnim);
 
     if (ov.kind === "text") {
-      const fontPx = Math.max(14, Math.round(h * Math.max(0.02, Math.min(0.16, ov.fontSize || 0.05))));
+      const fontPx = Math.max(
+        14,
+        Math.round(h * Math.max(0.02, Math.min(0.16, ov.fontSize || 0.05)))
+      );
       ctx.font = `${ov.bold ? "700" : "400"} ${fontPx}px Inter, system-ui, sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       const lines = (ov.text || "Text").split("\n");
       const lineH = fontPx * 1.25;
-      const maxW = Math.max(...lines.map((l) => ctx.measureText(l).width), 20);
+      const maxW = Math.max(...lines.map((l) => ctx.measureText(l).width), 24);
       const boxW = maxW + fontPx * 1.0;
       const boxH = lines.length * lineH + fontPx * 0.5;
+
+      hitBoxes.push({
+        id: ov.id,
+        kind: "text",
+        x0: cx - boxW * 0.5,
+        y0: cy - boxH * 0.5,
+        x1: cx + boxW * 0.5,
+        y1: cy + boxH * 0.5,
+      });
 
       if ((ov.bgOpacity ?? 0.55) > 0.02) {
         ctx.save();
@@ -231,6 +255,14 @@ function drawOverlaysOnCanvas(ctx, overlays, overlayImgs, timeSec, w, h, selecte
       if (img) {
         const targetImgW = w * Math.max(0.05, Math.min(1, ov.scale || 0.28));
         const targetImgH = targetImgW * (img.naturalHeight / Math.max(1, img.naturalWidth));
+        hitBoxes.push({
+          id: ov.id,
+          kind: "image",
+          x0: cx - targetImgW * 0.5,
+          y0: cy - targetImgH * 0.5,
+          x1: cx + targetImgW * 0.5,
+          y1: cy + targetImgH * 0.5,
+        });
         ctx.drawImage(img, -targetImgW * 0.5, -targetImgH * 0.5, targetImgW, targetImgH);
         if (ov.id === selectedOverlayId) {
           ctx.strokeStyle = "#818cf8";
@@ -243,6 +275,7 @@ function drawOverlaysOnCanvas(ctx, overlays, overlayImgs, timeSec, w, h, selecte
 
     ctx.restore();
   }
+  return hitBoxes;
 }
 
 export default function EditorCanvasPlayer({
@@ -251,18 +284,23 @@ export default function EditorCanvasPlayer({
   currentTime,
   onTimeChange,
   selectedOverlayId,
+  onSelectOverlay,
   onUpdateOverlayPosition,
+  onUpdateOverlayText,
 }) {
   const canvasRef = useRef(null);
   const audioRef = useRef(null);
+  const sourceVideoRef = useRef(null);
   const mediaMapRef = useRef({});
   const overlayImgMapRef = useRef({});
+  const overlayBoxesRef = useRef([]);
   const dragOverlayRef = useRef(null);
   const timeRef = useRef(currentTime);
   timeRef.current = currentTime;
 
   const [playing, setPlaying] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
+  const [inlineEditingId, setInlineEditingId] = useState(null);
 
   const { meta, slots, overlays } = template;
   const maxDim = 520;
@@ -270,10 +308,10 @@ export default function EditorCanvasPlayer({
   const cw = Math.max(180, Math.round((meta.width * scale) / 2) * 2);
   const ch = Math.max(180, Math.round((meta.height * scale) / 2) * 2);
 
+  // Preload replacement media + slot thumbnails
   useEffect(() => {
     let cancelled = false;
     const loaded = {};
-    const slotKey = slots.map((s) => `${s.id}:${s.replacement?.url || s.thumbnailUrl}:${s.replacement?.mediaType || "thumb"}`);
 
     Promise.all(
       slots.map((slot) => {
@@ -304,11 +342,12 @@ export default function EditorCanvasPlayer({
             vid.src = apiUrl(slot.replacement.url);
           });
         }
+        if (!slot.thumbnailUrl) return Promise.resolve();
         return new Promise((resolve) => {
           const img = new Image();
           img.crossOrigin = "anonymous";
           img.onload = () => {
-            loaded[slot.id] = { type: "image", el: img };
+            loaded[slot.id] = { type: "thumb", el: img };
             resolve();
           };
           img.onerror = resolve;
@@ -330,6 +369,7 @@ export default function EditorCanvasPlayer({
     };
   }, [slots]);
 
+  // Preload overlay image stickers
   useEffect(() => {
     let cancelled = false;
     const loadedOv = {};
@@ -400,25 +440,39 @@ export default function EditorCanvasPlayer({
         let idx = slots.findIndex((s) => t >= s.startTime && t < s.endTime);
         if (idx === -1) idx = slots.length - 1;
         const slot = slots[idx];
-        const mediaObj = mediaMapRef.current[slot.id];
+        const localT = Math.max(0, t - slot.startTime);
+        let drawMedia = null;
 
-        if (mediaObj?.type === "video") {
-          const v = mediaObj.el;
-          v.playbackRate = Math.max(0.25, Math.min(3, slot.speed || 1));
-          if (playing && v.paused) v.play().catch(() => {});
-          if (!playing && !v.paused) v.pause();
+        if (slot.replacement) {
+          const mediaObj = mediaMapRef.current[slot.id];
+          if (mediaObj?.type === "video") {
+            const v = mediaObj.el;
+            v.playbackRate = Math.max(0.25, Math.min(3, slot.speed || 1));
+            if (playing && v.paused) v.play().catch(() => {});
+            if (!playing && !v.paused) v.pause();
+            drawMedia = v;
+          } else if (mediaObj) {
+            drawMedia = mediaObj.el;
+          }
+        } else {
+          // Use live reference source video at sourceStartTime for unreplaced slots!
+          const srcVid = sourceVideoRef.current;
+          const desiredSrcTime =
+            (slot.sourceStartTime ?? slot.startTime) + localT * (slot.speed || 1);
+          if (srcVid && srcVid.readyState >= 2) {
+            srcVid.playbackRate = Math.max(0.25, Math.min(3, slot.speed || 1));
+            if (Math.abs(srcVid.currentTime - desiredSrcTime) > (playing ? 0.25 : 0.08)) {
+              srcVid.currentTime = Math.min(srcVid.duration || desiredSrcTime, desiredSrcTime);
+            }
+            if (playing && srcVid.paused) srcVid.play().catch(() => {});
+            if (!playing && !srcVid.paused) srcVid.pause();
+            drawMedia = srcVid;
+          } else {
+            drawMedia = mediaMapRef.current[slot.id]?.el || null;
+          }
         }
 
-        drawSlotOnCanvas(
-          ctx,
-          mediaObj?.el,
-          slot,
-          Math.max(0, t - slot.startTime),
-          t,
-          meta.beats,
-          cw,
-          ch
-        );
+        drawSlotOnCanvas(ctx, drawMedia, slot, localT, t, meta.beats, cw, ch);
 
         if (idx > 0 && slot.transitionIn.type !== "cut" && slot.transitionIn.duration > 0.02) {
           const half = Math.min(slot.transitionIn.duration * 0.5, slot.duration * 0.35);
@@ -435,7 +489,7 @@ export default function EditorCanvasPlayer({
           }
         }
 
-        drawOverlaysOnCanvas(
+        overlayBoxesRef.current = drawOverlaysOnCanvas(
           ctx,
           overlays,
           overlayImgMapRef.current,
@@ -453,8 +507,30 @@ export default function EditorCanvasPlayer({
     return () => cancelAnimationFrame(rafId);
   }, [playing, showOriginal, cw, ch, slots, overlays, meta.duration, meta.beats, meta.audioUrl, audioMode, selectedOverlayId]);
 
+  const hitTestOverlay = (e) => {
+    if (!canvasRef.current) return null;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const cx = ((e.clientX - rect.left) / rect.width) * cw;
+    const cy = ((e.clientY - rect.top) / rect.height) * ch;
+    const boxes = overlayBoxesRef.current || [];
+    for (let i = boxes.length - 1; i >= 0; i--) {
+      const b = boxes[i];
+      if (cx >= b.x0 - 8 && cx <= b.x1 + 8 && cy >= b.y0 - 8 && cy <= b.y1 + 8) {
+        return b;
+      }
+    }
+    return null;
+  };
+
   const handleCanvasPointerDown = (e) => {
-    if (!selectedOverlayId || !canvasRef.current) return;
+    if (!canvasRef.current) return;
+    const hit = hitTestOverlay(e);
+    if (hit) {
+      onSelectOverlay?.(hit.id);
+      dragOverlayRef.current = hit.id;
+      return;
+    }
+    if (!selectedOverlayId) return;
     const ov = (overlays || []).find((o) => o.id === selectedOverlayId);
     if (!ov || ov.kind === "filter") return;
     dragOverlayRef.current = selectedOverlayId;
@@ -475,6 +551,19 @@ export default function EditorCanvasPlayer({
   const handleCanvasPointerUp = () => {
     dragOverlayRef.current = null;
   };
+
+  const handleCanvasDoubleClick = (e) => {
+    const hit = hitTestOverlay(e);
+    if (hit && hit.kind === "text") {
+      setPlaying(false);
+      onSelectOverlay?.(hit.id);
+      setInlineEditingId(hit.id);
+    }
+  };
+
+  const inlineOv = inlineEditingId
+    ? (overlays || []).find((o) => o.id === inlineEditingId && o.kind === "text")
+    : null;
 
   return (
     <div>
@@ -509,20 +598,59 @@ export default function EditorCanvasPlayer({
       </div>
 
       <div className="player-stage">
+        {/* Hidden reference video used for live unreplaced-slot video playback */}
+        <video
+          ref={sourceVideoRef}
+          src={apiUrl(template.sourceVideoUrl)}
+          crossOrigin="anonymous"
+          muted
+          playsInline
+          preload="auto"
+          style={{ display: "none" }}
+        />
+
         {showOriginal ? (
           <video src={apiUrl(template.sourceVideoUrl)} controls playsInline />
         ) : (
-          <canvas
-            ref={canvasRef}
-            width={cw}
-            height={ch}
-            style={{ cursor: selectedOverlayId ? "move" : "default" }}
-            onPointerDown={handleCanvasPointerDown}
-            onPointerMove={handleCanvasPointerMove}
-            onPointerUp={handleCanvasPointerUp}
-            onPointerLeave={handleCanvasPointerUp}
-            title={selectedOverlayId ? "Drag on canvas to position selected overlay" : undefined}
-          />
+          <div style={{ position: "relative", display: "inline-block" }}>
+            <canvas
+              ref={canvasRef}
+              width={cw}
+              height={ch}
+              style={{ cursor: selectedOverlayId ? "move" : "default", display: "block" }}
+              onPointerDown={handleCanvasPointerDown}
+              onPointerMove={handleCanvasPointerMove}
+              onPointerUp={handleCanvasPointerUp}
+              onPointerLeave={handleCanvasPointerUp}
+              onDoubleClick={handleCanvasDoubleClick}
+              title="Click overlay to drag • Double-click text to edit directly"
+            />
+            {inlineOv && (
+              <input
+                type="text"
+                autoFocus
+                className="input"
+                value={inlineOv.text}
+                onChange={(e) => onUpdateOverlayText?.(inlineOv.id, e.target.value)}
+                onBlur={() => setInlineEditingId(null)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === "Escape") setInlineEditingId(null);
+                }}
+                style={{
+                  position: "absolute",
+                  left: `${(inlineOv.x ?? 0.5) * 100}%`,
+                  top: `${(inlineOv.y ?? 0.5) * 100}%`,
+                  transform: "translate(-50%, -50%)",
+                  width: "80%",
+                  textAlign: "center",
+                  fontWeight: 700,
+                  background: "rgba(10,12,20,0.92)",
+                  border: "2px solid var(--accent)",
+                  zIndex: 10,
+                }}
+              />
+            )}
+          </div>
         )}
       </div>
 

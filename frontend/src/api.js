@@ -295,6 +295,26 @@ export async function splitSlot(projectId, slotId) {
   );
 }
 
+export async function splitSlotAtTime(projectId, time) {
+  return handleJson(
+    await fetch(apiUrl(`/api/projects/${projectId}/slots/split-at`), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ time }),
+    })
+  );
+}
+
+export async function addSlot(projectId, afterSlotId = null, duration = 2.0) {
+  return handleJson(
+    await fetch(apiUrl(`/api/projects/${projectId}/slots/add`), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ afterSlotId, duration }),
+    })
+  );
+}
+
 export async function duplicateSlot(projectId, slotId) {
   return handleJson(
     await fetch(apiUrl(`/api/projects/${projectId}/slots/${slotId}/duplicate`), {

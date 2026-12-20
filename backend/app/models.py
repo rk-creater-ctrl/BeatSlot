@@ -88,6 +88,7 @@ class SlotSpec(BaseModel):
     startTime: float
     endTime: float
     duration: float
+    sourceStartTime: Optional[float] = None
     thumbnailUrl: str
     fitMode: Literal["cover", "contain_blur"] = "cover"
     speed: float = 1.0
@@ -173,6 +174,15 @@ class TemplateOverlaysPatch(BaseModel):
 
 class ReorderSlotsRequest(BaseModel):
     slotIds: list[str]
+
+
+class SplitAtRequest(BaseModel):
+    time: float
+
+
+class AddSlotRequest(BaseModel):
+    afterSlotId: Optional[str] = None
+    duration: float = 2.0
 
 
 class AnalyzeBlobRequest(BaseModel):

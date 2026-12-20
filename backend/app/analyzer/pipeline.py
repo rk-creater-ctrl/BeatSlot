@@ -204,6 +204,7 @@ def analyze_video_to_template(
             startTime=shot.start_time,
             endTime=shot.end_time,
             duration=shot.duration,
+            sourceStartTime=shot.start_time,
             thumbnailUrl=f"/api/projects/{project_id}/files/thumbnails/{thumb_name}",
             animation=anim,
             transitionIn=trans_in,

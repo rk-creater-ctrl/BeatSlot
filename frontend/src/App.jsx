@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Images, X } from "lucide-react";
+import { Images, Palette, Plus, Scissors, Type, Wand2, X } from "lucide-react";
 import {
+  addSlot,
   analyzeVideo,
   applySlotToAll,
   clearSlotMedia,
@@ -14,6 +15,7 @@ import {
   reorderSlots,
   saveOverlays,
   splitSlot,
+  splitSlotAtTime,
   startRender,
   uploadBulkSlotMedia,
   uploadCustomAudio,
@@ -31,6 +33,7 @@ import UploadZone from "./components/UploadZone";
 
 export default function App() {
   const bulkInputRef = useRef(null);
+  const insertClipInputRef = useRef(null);
   const overlaySaveTimerRef = useRef(null);
 
   const [recentProjects, setRecentProjects] = useState([]);
@@ -203,6 +206,44 @@ export default function App() {
     }
   };
 
+  const handleSplitAtPlayhead = async () => {
+    if (!template) return;
+    setError(null);
+    try {
+      const updated = await splitSlotAtTime(template.projectId, currentTime);
+      applyTemplateUpdate(updated);
+      // Select the newly created right-hand slot near currentTime so user can immediately replace/edit it.
+      const hit = updated.slots.find((s) => currentTime >= s.startTime && currentTime <= s.endTime);
+      if (hit) setSelectedSlotId(hit.id);
+      setInspectorTab("media");
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleInsertNewSceneWithFile = async (file) => {
+    if (!template || !file) return;
+    setError(null);
+    try {
+      const activeAtPlayhead =
+        template.slots.find((s) => currentTime >= s.startTime && currentTime < s.endTime) ||
+        selectedSlot;
+      const added = await addSlot(template.projectId, activeAtPlayhead?.id || null, 2.0);
+      // Find the newly inserted slot (right after activeAtPlayhead).
+      const afterIdx = activeAtPlayhead
+        ? added.slots.findIndex((s) => s.id === activeAtPlayhead.id) + 1
+        : added.slots.length - 1;
+      const targetSlot = added.slots[Math.min(added.slots.length - 1, Math.max(0, afterIdx))];
+      const withMedia = await uploadSlotMedia(template.projectId, targetSlot.id, file);
+      applyTemplateUpdate(withMedia);
+      setSelectedSlotId(targetSlot.id);
+      setCurrentTime(targetSlot.startTime);
+      setInspectorTab("media");
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   const handleDuplicateSlot = async (slotId) => {
     setError(null);
     try {
@@ -238,21 +279,22 @@ export default function App() {
 
   const handleAddTextOverlay = async () => {
     if (!template) return;
+    const dur = template.meta.duration;
+    const st = Number(Math.max(0, Math.min(Math.max(0, dur - 1.5), currentTime)).toFixed(2));
+    const et = Number(Math.min(dur, st + Math.min(2.5, dur)).toFixed(2));
     const id = `ov_${Date.now().toString(36)}`;
-    const st = Math.max(0, Math.min(template.meta.duration - 0.4, currentTime));
-    const et = Math.min(template.meta.duration, st + 2.0);
     const newOv = {
       id,
       kind: "text",
-      startTime: Number(st.toFixed(2)),
-      endTime: Number(et.toFixed(2)),
+      startTime: st,
+      endTime: Math.max(st + 0.4, et),
       x: 0.5,
       y: 0.78,
       opacity: 1.0,
       rotation: 0.0,
       animation: "pop",
       text: "Your Caption",
-      fontSize: 0.052,
+      fontSize: 0.056,
       color: "#ffffff",
       bgColor: "#000000",
       bgOpacity: 0.6,
@@ -266,20 +308,24 @@ export default function App() {
     setSelectedOverlayId(id);
     setInspectorTab("overlays");
     setExportedUrl(null);
+    if (currentTime < newOv.startTime || currentTime > newOv.endTime) {
+      setCurrentTime(newOv.startTime);
+    }
     await saveOverlays(template.projectId, next);
   };
 
   const handleAddImageOverlay = async (file) => {
     if (!template) return;
     const uploaded = await uploadOverlayImage(template.projectId, file);
+    const dur = template.meta.duration;
+    const st = Number(Math.max(0, Math.min(Math.max(0, dur - 1.5), currentTime)).toFixed(2));
+    const et = Number(Math.min(dur, st + Math.min(2.5, dur)).toFixed(2));
     const id = `ov_${Date.now().toString(36)}`;
-    const st = Math.max(0, Math.min(template.meta.duration - 0.4, currentTime));
-    const et = Math.min(template.meta.duration, st + 2.5);
     const newOv = {
       id,
       kind: "image",
-      startTime: Number(st.toFixed(2)),
-      endTime: Number(et.toFixed(2)),
+      startTime: st,
+      endTime: Math.max(st + 0.4, et),
       x: 0.5,
       y: 0.25,
       opacity: 1.0,
@@ -374,7 +420,6 @@ export default function App() {
     setExportedUrl(null);
     setRenderJob({ status: "running", progress: 2, message: `Starting ${quality} export...` });
     try {
-      // Flush any pending overlay edits immediately before render.
       if (overlaySaveTimerRef.current) {
         clearTimeout(overlaySaveTimerRef.current);
         overlaySaveTimerRef.current = null;
@@ -401,6 +446,10 @@ export default function App() {
 
   const selectedSlot =
     template?.slots?.find((s) => s.id === selectedSlotId) || template?.slots?.[0] || null;
+
+  const slotAtPlayhead =
+    template?.slots?.find((s) => currentTime >= s.startTime && currentTime < s.endTime) ||
+    selectedSlot;
 
   return (
     <div className="app-shell">
@@ -440,6 +489,18 @@ export default function App() {
 
       {!analysisJob && template && (
         <>
+          <input
+            ref={insertClipInputRef}
+            type="file"
+            accept="image/*,video/*,.jpg,.jpeg,.png,.webp,.mp4,.mov,.webm"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handleInsertNewSceneWithFile(f);
+              e.target.value = "";
+            }}
+          />
+
           <div className="editor-layout">
             <div className="card">
               <EditorCanvasPlayer
@@ -447,11 +508,61 @@ export default function App() {
                 audioMode={audioMode}
                 currentTime={currentTime}
                 onTimeChange={setCurrentTime}
-                selectedOverlayId={inspectorTab === "overlays" ? selectedOverlayId : null}
+                selectedOverlayId={selectedOverlayId}
+                onSelectOverlay={(ovId) => {
+                  setSelectedOverlayId(ovId);
+                  setInspectorTab("overlays");
+                }}
                 onUpdateOverlayPosition={(ovId, x, y) =>
                   handleUpdateOverlay(ovId, { x: Number(x.toFixed(3)), y: Number(y.toFixed(3)) })
                 }
+                onUpdateOverlayText={(ovId, text) =>
+                  handleUpdateOverlay(ovId, { text })
+                }
               />
+
+              {/* Direct Video Editor Quick-Action Toolbar */}
+              <div className="editor-toolbar">
+                <button
+                  className="btn btn-sm"
+                  onClick={handleSplitAtPlayhead}
+                  title="Split the current scene/video right at the red playhead"
+                >
+                  <Scissors size={14} /> Split Scene Here
+                </button>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => insertClipInputRef.current?.click()}
+                  title="Insert a new photo or video scene right after the current slot"
+                >
+                  <Plus size={14} /> Add / Insert Clip
+                </button>
+                <button
+                  className={`btn btn-sm ${inspectorTab === "animation" ? "btn-active" : ""}`}
+                  onClick={() => {
+                    if (slotAtPlayhead) setSelectedSlotId(slotAtPlayhead.id);
+                    setInspectorTab("animation");
+                  }}
+                >
+                  <Wand2 size={14} /> Add / Edit Animation
+                </button>
+                <button
+                  className={`btn btn-sm ${inspectorTab === "color" ? "btn-active" : ""}`}
+                  onClick={() => {
+                    if (slotAtPlayhead) setSelectedSlotId(slotAtPlayhead.id);
+                    setInspectorTab("color");
+                  }}
+                >
+                  <Palette size={14} /> Add Effects
+                </button>
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={handleAddTextOverlay}
+                  title="Add a text overlay at the current playhead and edit it"
+                >
+                  <Type size={14} /> Add Text
+                </button>
+              </div>
 
               <EditorTimeline
                 template={template}

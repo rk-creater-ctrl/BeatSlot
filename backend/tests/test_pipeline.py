@@ -198,9 +198,19 @@ def test_api_editor_overlays_song_and_quality_export(temp_project_dir: Path):
         assert patch_res.status_code == 200
         assert patch_res.json()["slots"][0]["animation"]["type"] == "bounce_zoom"
 
-        split_res = client.post(f"/api/projects/{project_id}/slots/{slot0_id}/split")
+        split_res = client.post(
+            f"/api/projects/{project_id}/slots/split-at",
+            json={"time": 0.55},
+        )
         assert split_res.status_code == 200
         assert len(split_res.json()["slots"]) == orig_slots + 1
+
+        add_res = client.post(
+            f"/api/projects/{project_id}/slots/add",
+            json={"afterSlotId": slot0_id, "duration": 1.2},
+        )
+        assert add_res.status_code == 200
+        assert len(add_res.json()["slots"]) == orig_slots + 2
 
         # 3. Upload sticker & save overlays
         sticker = temp_project_dir / "logo.png"

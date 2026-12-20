@@ -124,7 +124,7 @@ export default function InspectorPanel({
           className={`inspector-tab ${activeTab === "overlays" ? "active" : ""}`}
           onClick={() => onChangeTab("overlays")}
         >
-          <Layers size={13} /> Overlays
+          <Type size={13} /> Text / FX
         </button>
       </div>
 
@@ -846,11 +846,24 @@ export default function InspectorPanel({
                 <>
                   <div className="field-row">
                     <div className="field-label">
-                      <span>Caption Text</span>
+                      <span>Edit Text (also double-click on video)</span>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${selectedOverlay.bold ? "btn-active" : ""}`}
+                        style={{ padding: "2px 8px", fontSize: "0.7rem" }}
+                        onClick={() =>
+                          onUpdateOverlay(selectedOverlay.id, { bold: !selectedOverlay.bold })
+                        }
+                      >
+                        B Bold
+                      </button>
                     </div>
                     <textarea
+                      key={selectedOverlay.id}
+                      autoFocus
                       className="textarea"
                       rows={2}
+                      placeholder="Type your text overlay..."
                       value={selectedOverlay.text}
                       onChange={(e) =>
                         onUpdateOverlay(selectedOverlay.id, { text: e.target.value })
@@ -910,6 +923,41 @@ export default function InspectorPanel({
                         />
                       </div>
                     </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => onUpdateOverlay(selectedOverlay.id, { x: 0.5, y: 0.16 })}
+                    >
+                      Top
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => onUpdateOverlay(selectedOverlay.id, { x: 0.5, y: 0.5 })}
+                    >
+                      Center
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => onUpdateOverlay(selectedOverlay.id, { x: 0.5, y: 0.82 })}
+                    >
+                      Bottom
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        onUpdateOverlay(selectedOverlay.id, {
+                          startTime: 0,
+                          endTime: template.meta.duration,
+                        })
+                      }
+                    >
+                      Full Video
+                    </button>
                   </div>
                 </>
               )}

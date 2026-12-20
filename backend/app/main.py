@@ -28,6 +28,7 @@ from .config import (
 )
 from .demo_generator import generate_sample_reel
 from .models import (
+    AddSlotRequest,
     AnalyzeBlobRequest,
     QualityPreset,
     RegisterAudioBlobRequest,
@@ -37,6 +38,7 @@ from .models import (
     SlotOverridePatch,
     SlotReplacement,
     SlotSpec,
+    SplitAtRequest,
     TemplateOverlaysPatch,
     VideoTemplate,
 )
@@ -503,25 +505,28 @@ def apply_slot_style_to_all(project_id: str, slot_id: str) -> VideoTemplate:
     return template
 
 
-@app.post("/api/projects/{project_id}/slots/{slot_id}/split", response_model=VideoTemplate)
-def split_slot(project_id: str, slot_id: str) -> VideoTemplate:
-    template = load_template(project_id)
-    idx = next((i for i, s in enumerate(template.slots) if s.id == slot_id), None)
-    if idx is None:
-        raise HTTPException(status_code=404, detail="Slot not found")
+def _perform_split(template: VideoTemplate, idx: int, left_dur: float) -> VideoTemplate:
     sl = template.slots[idx]
     if sl.duration < 0.5:
         raise HTTPException(status_code=400, detail="Slot is too short to split (minimum 0.5s)")
+    left_dur = max(0.25, min(sl.duration - 0.25, round(left_dur, 3)))
+    right_dur = round(sl.duration - left_dur, 3)
 
-    half = round(sl.duration * 0.5, 3)
-    other = round(sl.duration - half, 3)
-    sl.duration = half
+    base_src_start = sl.sourceStartTime if sl.sourceStartTime is not None else sl.startTime
+    sl.sourceStartTime = base_src_start
+    sl.duration = left_dur
+
+    right_rep = sl.replacement.model_copy(deep=True) if sl.replacement else None
+    if right_rep is not None and right_rep.mediaType == "video":
+        right_rep.trimStart = round(right_rep.trimStart + left_dur * sl.speed, 3)
+
     new_slot = SlotSpec(
         id=f"slot_{uuid.uuid4().hex[:6]}",
         index=idx + 1,
         startTime=0.0,
         endTime=0.0,
-        duration=other,
+        duration=right_dur,
+        sourceStartTime=round(base_src_start + left_dur * sl.speed, 3),
         thumbnailUrl=sl.thumbnailUrl,
         fitMode=sl.fitMode,
         speed=sl.speed,
@@ -529,9 +534,67 @@ def split_slot(project_id: str, slot_id: str) -> VideoTemplate:
         animation=sl.animation.model_copy(deep=True),
         transitionIn=sl.transitionIn.model_copy(deep=True),
         effects=sl.effects.model_copy(deep=True),
-        replacement=sl.replacement.model_copy(deep=True) if sl.replacement else None,
+        replacement=right_rep,
     )
     template.slots.insert(idx + 1, new_slot)
+    _reflow_slots(template)
+    save_template(template)
+    return template
+
+
+@app.post("/api/projects/{project_id}/slots/{slot_id}/split", response_model=VideoTemplate)
+def split_slot(project_id: str, slot_id: str) -> VideoTemplate:
+    template = load_template(project_id)
+    idx = next((i for i, s in enumerate(template.slots) if s.id == slot_id), None)
+    if idx is None:
+        raise HTTPException(status_code=404, detail="Slot not found")
+    return _perform_split(template, idx, template.slots[idx].duration * 0.5)
+
+
+@app.post("/api/projects/{project_id}/slots/split-at", response_model=VideoTemplate)
+def split_slot_at_time(project_id: str, req: SplitAtRequest) -> VideoTemplate:
+    """Split the scene/slot containing `req.time` right at the playhead."""
+    template = load_template(project_id)
+    t = req.time
+    idx = next(
+        (i for i, s in enumerate(template.slots) if s.startTime <= t < s.endTime),
+        len(template.slots) - 1,
+    )
+    if idx < 0:
+        raise HTTPException(status_code=400, detail="No slots to split")
+    sl = template.slots[idx]
+    offset = t - sl.startTime
+    # If playhead is too close to the edge, split cleanly in the middle of that slot.
+    if offset < 0.25 or (sl.duration - offset) < 0.25:
+        offset = sl.duration * 0.5
+    return _perform_split(template, idx, offset)
+
+
+@app.post("/api/projects/{project_id}/slots/add", response_model=VideoTemplate)
+def add_slot(project_id: str, req: AddSlotRequest) -> VideoTemplate:
+    """Insert a new scene/slot after `afterSlotId` (or at the end)."""
+    template = load_template(project_id)
+    insert_idx = len(template.slots)
+    ref_slot = template.slots[-1] if template.slots else None
+    if req.afterSlotId:
+        found = next((i for i, s in enumerate(template.slots) if s.id == req.afterSlotId), None)
+        if found is not None:
+            insert_idx = found + 1
+            ref_slot = template.slots[found]
+
+    dur = max(0.3, min(15.0, round(req.duration, 3)))
+    new_slot = SlotSpec(
+        id=f"slot_{uuid.uuid4().hex[:6]}",
+        index=insert_idx,
+        startTime=0.0,
+        endTime=0.0,
+        duration=dur,
+        sourceStartTime=ref_slot.sourceStartTime if ref_slot else 0.0,
+        thumbnailUrl=ref_slot.thumbnailUrl if ref_slot else "",
+        fitMode="cover",
+        speed=1.0,
+    )
+    template.slots.insert(insert_idx, new_slot)
     _reflow_slots(template)
     save_template(template)
     return template

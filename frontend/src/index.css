@@ -369,6 +369,17 @@ textarea {
   margin-top: 12px;
 }
 
+.editor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
 /* Multi-track Timeline */
 .timeline-box {
   background: var(--bg);
