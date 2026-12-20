@@ -162,10 +162,12 @@ def test_api_editor_overlays_song_and_quality_export(temp_project_dir: Path):
     project_id = done["projectId"]
     template = done["template"]
     orig_slots = len(template["slots"])
+    orig_fx = len(template["effectClips"])
     assert orig_slots >= 3
+    assert orig_fx == orig_slots
 
     try:
-        # 1. Replace slots in bulk
+        # 1. Replace slots in bulk -> Track 2 effectClips must remain intact!
         p1 = temp_project_dir / "r1.png"
         p2 = temp_project_dir / "r2.png"
         _write_test_photo(p1, (20, 150, 240))
@@ -178,25 +180,31 @@ def test_api_editor_overlays_song_and_quality_export(temp_project_dir: Path):
             ],
         )
         assert bulk_res.status_code == 200
+        assert len(bulk_res.json()["effectClips"]) == orig_fx
 
-        # 2. Edit slot animation, split, duplicate, delete
+        # 2. Update Track 2 effectClips independently
+        fx_list = bulk_res.json()["effectClips"]
+        fx_list[0]["animation"]["type"] = "bounce_zoom"
+        fx_res = client.put(
+            f"/api/projects/{project_id}/effect-clips",
+            json={"effectClips": fx_list},
+        )
+        assert fx_res.status_code == 200
+        assert fx_res.json()["effectClips"][0]["animation"]["type"] == "bounce_zoom"
+
+        # Clearing a slot does NOT clear Track 2 effectClips
         slot0_id = bulk_res.json()["slots"][0]["id"]
+        clr_res = client.delete(f"/api/projects/{project_id}/slots/{slot0_id}/media")
+        assert clr_res.status_code == 200
+        assert clr_res.json()["effectClips"][0]["animation"]["type"] == "bounce_zoom"
+
+        # Re-upload r1 and edit clip properties
         patch_res = client.patch(
             f"/api/projects/{project_id}/slots/{slot0_id}",
-            json={
-                "fitMode": "contain_blur",
-                "flipX": True,
-                "speed": 1.25,
-                "animation": {
-                    "type": "bounce_zoom",
-                    "startScale": 1.2,
-                    "endScale": 1.0,
-                    "easing": "ease_out",
-                },
-            },
+            json={"fitMode": "contain_blur", "flipX": True, "speed": 1.25},
         )
         assert patch_res.status_code == 200
-        assert patch_res.json()["slots"][0]["animation"]["type"] == "bounce_zoom"
+        assert patch_res.json()["slots"][0]["fitMode"] == "contain_blur"
 
         split_res = client.post(
             f"/api/projects/{project_id}/slots/split-at",

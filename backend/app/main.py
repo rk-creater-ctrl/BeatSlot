@@ -39,6 +39,7 @@ from .models import (
     SlotReplacement,
     SlotSpec,
     SplitAtRequest,
+    TemplateEffectClipsPatch,
     TemplateOverlaysPatch,
     VideoTemplate,
 )
@@ -101,8 +102,9 @@ def _classify_media_type(filename: str, content_type: Optional[str]) -> Literal[
 
 
 def _reflow_slots(template: VideoTemplate) -> VideoTemplate:
-    """Recompute slot indices, startTime, endTime, detectedLabels, and total meta.duration."""
+    """Recompute slot indices, startTime, endTime, and total meta.duration without clearing effectClips."""
     cursor = 0.0
+    has_fx_track = bool(template.effectClips)
     for idx, sl in enumerate(template.slots):
         dur = max(0.25, round(sl.duration, 3))
         sl.index = idx
@@ -110,7 +112,8 @@ def _reflow_slots(template: VideoTemplate) -> VideoTemplate:
         sl.startTime = round(cursor, 3)
         cursor += dur
         sl.endTime = round(cursor, 3)
-        sl.detectedLabels = _build_slot_labels(sl)
+        if not has_fx_track:
+            sl.detectedLabels = _build_slot_labels(sl)
     template.meta.duration = round(max(0.25, cursor), 3)
     return template
 
@@ -637,6 +640,15 @@ def reorder_slots(project_id: str, req: ReorderSlotsRequest) -> VideoTemplate:
     remaining = [s for s in template.slots if s.id not in set(req.slotIds)]
     template.slots = reordered + remaining
     _reflow_slots(template)
+    save_template(template)
+    return template
+
+
+@app.put("/api/projects/{project_id}/effect-clips", response_model=VideoTemplate)
+def update_effect_clips(project_id: str, req: TemplateEffectClipsPatch) -> VideoTemplate:
+    """Update Track 2 independent animation & effect clips without touching media slots."""
+    template = load_template(project_id)
+    template.effectClips = req.effectClips
     save_template(template)
     return template
 

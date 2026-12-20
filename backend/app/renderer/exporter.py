@@ -269,8 +269,29 @@ def render_template_to_mp4(
     def render_slot_frame(idx: int, global_t: float) -> np.ndarray:
         sl = eff_slots[idx]
         local_t = max(0.0, global_t - sl.startTime)
-        prog = local_t / max(0.05, sl.duration)
         raw = sources[idx].get_frame(local_t)
+
+        # Evaluate independent Track 2 Animation/Effect clips active at global_t.
+        active_fx = [
+            fx for fx in (template.effectClips or []) if fx.startTime <= global_t <= fx.endTime
+        ]
+        if active_fx:
+            out_f = raw
+            for fx in active_fx:
+                fx_prog = (global_t - fx.startTime) / max(0.05, fx.endTime - fx.startTime)
+                out_f = apply_animation(
+                    out_f,
+                    fx.animation,
+                    progress=fx_prog,
+                    time_sec=global_t,
+                    beats=beats,
+                    beat_pulse=fx.effects.beatPulse,
+                )
+                out_f = apply_effects(out_f, fx.effects, time_sec=global_t, beats=beats)
+            return out_f
+
+        # Fallback to slot-level animation/effects for legacy templates.
+        prog = local_t / max(0.05, sl.duration)
         anim_f = apply_animation(
             raw,
             sl.animation,

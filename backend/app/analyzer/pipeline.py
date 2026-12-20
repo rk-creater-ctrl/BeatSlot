@@ -10,7 +10,15 @@ import cv2
 import numpy as np
 
 from ..config import ANALYSIS_MAX_WIDTH
-from ..models import EffectsSpec, SlotSpec, TransitionSpec, VideoMeta, VideoTemplate
+from ..models import (
+    AnimationSpec,
+    EffectClipSpec,
+    EffectsSpec,
+    SlotSpec,
+    TransitionSpec,
+    VideoMeta,
+    VideoTemplate,
+)
 from .audio_beats import detect_beats
 from .effects_trace import analyze_slot_effects, analyze_transition
 from .motion_trace import trace_shot_animation
@@ -52,25 +60,19 @@ def _read_shot_frames(
     return frames
 
 
-def _build_slot_labels(slot: SlotSpec) -> list[str]:
+def _build_effect_labels(anim: AnimationSpec, effects: EffectsSpec, trans_in: Optional[TransitionSpec] = None) -> list[str]:
     labels: list[str] = []
-    anim = slot.animation
     if anim.type != "static":
         pretty = anim.type.replace("_", " ").title()
         if anim.type in ("zoom_in", "zoom_out", "ken_burns"):
             labels.append(f"{pretty} ({anim.startScale:.2f}x→{anim.endScale:.2f}x)")
         else:
             labels.append(pretty)
-    else:
-        labels.append("Static Hold")
-
     if anim.shakeIntensity >= 0.15 and anim.type != "shake":
         labels.append("Camera Shake")
-
-    if slot.transitionIn.type != "cut":
-        labels.append(f"{slot.transitionIn.type.replace('_', ' ').title()} In")
-
-    cg = slot.effects.colorGrade
+    if trans_in is not None and trans_in.type != "cut":
+        labels.append(f"{trans_in.type.replace('_', ' ').title()} In")
+    cg = effects.colorGrade
     if cg.warmth >= 0.12:
         labels.append("Warm Tone")
     elif cg.warmth <= -0.12:
@@ -83,14 +85,19 @@ def _build_slot_labels(slot: SlotSpec) -> list[str]:
         labels.append("High Contrast")
     if cg.vignette >= 0.25:
         labels.append("Vignette")
-    if slot.effects.beatPulse >= 0.2:
+    if effects.beatPulse >= 0.2:
         labels.append("Beat Pulse")
-    if slot.effects.glitchIntensity >= 0.28:
+    if effects.glitchIntensity >= 0.28:
         labels.append("Glitch RGB")
-    if slot.effects.letterboxRatio >= 0.05:
+    if effects.letterboxRatio >= 0.05:
         labels.append("Letterbox")
-
+    if not labels:
+        labels.append("Static Hold")
     return labels
+
+
+def _build_slot_labels(slot: SlotSpec) -> list[str]:
+    return _build_effect_labels(slot.animation, slot.effects, slot.transitionIn)
 
 
 def analyze_video_to_template(
@@ -140,6 +147,7 @@ def analyze_video_to_template(
     )
 
     slots: list[SlotSpec] = []
+    effect_clips: list[EffectClipSpec] = []
     prev_tail_frames: list[np.ndarray] = []
     total_shots = max(1, len(shots))
 
@@ -198,6 +206,7 @@ def analyze_video_to_template(
         mid_time = (shot.start_time + shot.end_time) * 0.5
         extract_thumbnail(video_path, mid_time, thumb_path, max_width=480)
 
+        labels = _build_effect_labels(anim, effects, trans_in)
         slot = SlotSpec(
             id=f"slot_{i + 1}",
             index=i,
@@ -206,13 +215,23 @@ def analyze_video_to_template(
             duration=shot.duration,
             sourceStartTime=shot.start_time,
             thumbnailUrl=f"/api/projects/{project_id}/files/thumbnails/{thumb_name}",
-            animation=anim,
             transitionIn=trans_in,
             transitionOut=TransitionSpec(type="cut", duration=0.0),
-            effects=effects,
+            detectedLabels=labels,
         )
-        slot.detectedLabels = _build_slot_labels(slot)
         slots.append(slot)
+
+        fx_labels = _build_effect_labels(anim, effects, None)
+        effect_clips.append(
+            EffectClipSpec(
+                id=f"fx_{i + 1}",
+                label=" • ".join(fx_labels[:2]),
+                startTime=shot.start_time,
+                endTime=shot.end_time,
+                animation=anim,
+                effects=effects,
+            )
+        )
         prev_tail_frames = edge_tail
 
     # Summary tags across template.
@@ -244,6 +263,7 @@ def analyze_video_to_template(
             beatSynced=beat_synced,
         ),
         slots=slots,
+        effectClips=effect_clips,
         summaryTags=summary_tags,
     )
 

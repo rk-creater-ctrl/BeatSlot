@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Pause, Play, RotateCcw, SplitSquareHorizontal } from "lucide-react";
+import { Pencil, Pause, Play, RotateCcw, SplitSquareHorizontal } from "lucide-react";
 import { apiUrl } from "../api";
 
 function easeProgress(t, mode) {
@@ -42,79 +42,139 @@ function drawFittedMedia(ctx, media, w, h, fitMode, flipX) {
   ctx.restore();
 }
 
-function drawSlotOnCanvas(ctx, media, slot, localT, globalT, beats, w, h) {
-  if (!media) {
-    ctx.fillStyle = "#111522";
-    ctx.fillRect(0, 0, w, h);
-    return;
-  }
-  const anim = slot.animation;
-  const eff = slot.effects;
-  const cg = eff.colorGrade;
-  const rawProg = Math.max(0, Math.min(1, localT / Math.max(0.05, slot.duration)));
-  const p = easeProgress(rawProg, anim.easing);
+function evaluateTransformAndEffects(slot, effectClips, globalT, beats) {
+  const activeFx = (effectClips || []).filter(
+    (fx) => globalT >= fx.startTime && globalT <= fx.endTime
+  );
+
+  // If independent Track 2 effectClips exist, evaluate them; otherwise fall back to slot animation/effects.
+  const layers =
+    activeFx.length > 0
+      ? activeFx.map((fx) => ({
+          anim: fx.animation,
+          eff: fx.effects,
+          prog: (globalT - fx.startTime) / Math.max(0.05, fx.endTime - fx.startTime),
+        }))
+      : effectClips && effectClips.length > 0
+      ? []
+      : [
+          {
+            anim: slot.animation,
+            eff: slot.effects,
+            prog: (globalT - slot.startTime) / Math.max(0.05, slot.duration),
+          },
+        ];
 
   let scale = 1.0;
-  if (anim.type === "bounce_zoom") {
-    const peak = Math.max(anim.startScale, anim.endScale, 1.2);
-    if (rawProg < 0.25) {
-      scale = 1.0 + (peak - 1.0) * Math.sin((rawProg / 0.25) * Math.PI * 0.5);
+  let dx = 0.0;
+  let dy = 0.0;
+  let angle = 0.0;
+  let brightness = 0.0;
+  let contrast = 1.0;
+  let saturation = 1.0;
+  let warmth = 0.0;
+  let vignette = 0.0;
+  let letterboxRatio = 0.0;
+  let beatPulse = 0.0;
+
+  for (const layer of layers) {
+    const { anim, eff } = layer;
+    const rawProg = Math.max(0, Math.min(1, layer.prog));
+    const p = easeProgress(rawProg, anim.easing);
+
+    if (anim.type === "bounce_zoom") {
+      const peak = Math.max(anim.startScale, anim.endScale, 1.2);
+      if (rawProg < 0.25) {
+        scale *= 1.0 + (peak - 1.0) * Math.sin((rawProg / 0.25) * Math.PI * 0.5);
+      } else {
+        const tail = (rawProg - 0.25) / 0.75;
+        scale *= peak - (peak - Math.max(1.0, anim.endScale)) * easeProgress(tail, "ease_out");
+      }
     } else {
-      const tail = (rawProg - 0.25) / 0.75;
-      scale = peak - (peak - Math.max(1.0, anim.endScale)) * easeProgress(tail, "ease_out");
+      scale *= anim.startScale + (anim.endScale - anim.startScale) * p;
     }
-  } else {
-    scale = anim.startScale + (anim.endScale - anim.startScale) * p;
-  }
 
-  let dx = anim.startX + (anim.endX - anim.startX) * p;
-  let dy = anim.startY + (anim.endY - anim.startY) * p;
-  let finalAngle = anim.startRotation + (anim.endRotation - anim.startRotation) * p;
+    dx += anim.startX + (anim.endX - anim.startX) * p;
+    dy += anim.startY + (anim.endY - anim.startY) * p;
+    angle += anim.startRotation + (anim.endRotation - anim.startRotation) * p;
 
-  if (anim.shakeIntensity > 0.01) {
-    const f = Math.max(4, anim.shakeFrequency || 12);
-    const amp = anim.shakeIntensity * 0.025;
-    dx += Math.sin(globalT * f * 2 * Math.PI) * amp;
-    dy += Math.cos(globalT * f * 2.3 * Math.PI) * amp;
-    finalAngle += Math.sin(globalT * f * 1.7 * Math.PI) * anim.shakeIntensity * 1.6;
-    scale = Math.max(scale, 1 + anim.shakeIntensity * 0.09);
+    if (anim.shakeIntensity > 0.01) {
+      const f = Math.max(4, anim.shakeFrequency || 12);
+      const amp = anim.shakeIntensity * 0.025;
+      dx += Math.sin(globalT * f * 2 * Math.PI) * amp;
+      dy += Math.cos(globalT * f * 2.3 * Math.PI) * amp;
+      angle += Math.sin(globalT * f * 1.7 * Math.PI) * anim.shakeIntensity * 1.6;
+      scale = Math.max(scale, 1 + anim.shakeIntensity * 0.09);
+    }
+
+    const cg = eff.colorGrade;
+    brightness += cg.brightness || 0;
+    contrast *= cg.contrast || 1;
+    saturation *= cg.saturation || 1;
+    warmth += cg.warmth || 0;
+    vignette = Math.max(vignette, cg.vignette || 0);
+    letterboxRatio = Math.max(letterboxRatio, eff.letterboxRatio || 0);
+    beatPulse = Math.max(beatPulse, eff.beatPulse || 0);
   }
 
   let beatEnv = 0;
-  if (eff.beatPulse > 0.05 && beats?.length) {
+  if (beatPulse > 0.05 && beats?.length) {
     for (const b of beats) {
       const dt = globalT - b;
       if (dt >= 0 && dt <= 0.18) {
         beatEnv = Math.max(beatEnv, Math.exp(-dt * 18));
       }
     }
-    scale += beatEnv * eff.beatPulse * 0.06;
+    scale += beatEnv * beatPulse * 0.06;
   }
 
-  ctx.save();
-  const bright = 1 + (cg.brightness || 0) + beatEnv * eff.beatPulse * 0.08;
-  const contrast = cg.contrast || 1;
-  const sat = cg.saturation || 1;
-  ctx.filter = `brightness(${bright.toFixed(2)}) contrast(${contrast.toFixed(2)}) saturate(${sat.toFixed(2)})`;
+  return {
+    scale,
+    dx,
+    dy,
+    angle,
+    brightness: brightness + beatEnv * beatPulse * 0.08,
+    contrast,
+    saturation,
+    warmth,
+    vignette,
+    letterboxRatio,
+  };
+}
 
-  ctx.translate(w * 0.5 + dx * w, h * 0.5 + dy * h);
-  ctx.rotate((finalAngle * Math.PI) / 180);
-  ctx.scale(scale, scale);
+function drawSlotOnCanvas(ctx, media, slot, effectClips, globalT, beats, w, h) {
+  if (!media) {
+    ctx.fillStyle = "#111522";
+    ctx.fillRect(0, 0, w, h);
+    return;
+  }
+
+  const fx = evaluateTransformAndEffects(slot, effectClips, globalT, beats);
+
+  ctx.save();
+  const bright = Math.max(0.2, 1 + fx.brightness);
+  ctx.filter = `brightness(${bright.toFixed(2)}) contrast(${fx.contrast.toFixed(
+    2
+  )}) saturate(${fx.saturation.toFixed(2)})`;
+
+  ctx.translate(w * 0.5 + fx.dx * w, h * 0.5 + fx.dy * h);
+  ctx.rotate((fx.angle * Math.PI) / 180);
+  ctx.scale(fx.scale, fx.scale);
   ctx.translate(-w * 0.5, -h * 0.5);
   drawFittedMedia(ctx, media, w, h, slot.fitMode, slot.flipX);
   ctx.restore();
 
-  if (Math.abs(cg.warmth || 0) > 0.04) {
+  if (Math.abs(fx.warmth) > 0.04) {
     ctx.save();
     ctx.fillStyle =
-      cg.warmth > 0
-        ? `rgba(255, 145, 55, ${Math.min(0.24, cg.warmth * 0.25)})`
-        : `rgba(55, 145, 255, ${Math.min(0.24, Math.abs(cg.warmth) * 0.25)})`;
+      fx.warmth > 0
+        ? `rgba(255, 145, 55, ${Math.min(0.24, fx.warmth * 0.25)})`
+        : `rgba(55, 145, 255, ${Math.min(0.24, Math.abs(fx.warmth) * 0.25)})`;
     ctx.fillRect(0, 0, w, h);
     ctx.restore();
   }
 
-  if (cg.vignette > 0.05) {
+  if (fx.vignette > 0.05) {
     const grad = ctx.createRadialGradient(
       w * 0.5,
       h * 0.5,
@@ -124,13 +184,13 @@ function drawSlotOnCanvas(ctx, media, slot, localT, globalT, beats, w, h) {
       Math.max(w, h) * 0.72
     );
     grad.addColorStop(0, "rgba(0,0,0,0)");
-    grad.addColorStop(1, `rgba(0,0,0,${(cg.vignette * 0.72).toFixed(2)})`);
+    grad.addColorStop(1, `rgba(0,0,0,${(fx.vignette * 0.72).toFixed(2)})`);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
   }
 
-  if (eff.letterboxRatio > 0.04) {
-    const bar = Math.round(h * eff.letterboxRatio * 0.5);
+  if (fx.letterboxRatio > 0.04) {
+    const bar = Math.round(h * fx.letterboxRatio * 0.5);
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, w, bar);
     ctx.fillRect(0, h - bar, w, bar);
@@ -301,14 +361,14 @@ export default function EditorCanvasPlayer({
   const [playing, setPlaying] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
   const [inlineEditingId, setInlineEditingId] = useState(null);
+  const [, setRedrawTick] = useState(0);
 
-  const { meta, slots, overlays } = template;
-  const maxDim = 520;
+  const { meta, slots, effectClips, overlays } = template;
+  const maxDim = 420;
   const scale = Math.min(maxDim / meta.width, maxDim / meta.height, 1);
   const cw = Math.max(180, Math.round((meta.width * scale) / 2) * 2);
   const ch = Math.max(180, Math.round((meta.height * scale) / 2) * 2);
 
-  // Preload replacement media + slot thumbnails
   useEffect(() => {
     let cancelled = false;
     const loaded = {};
@@ -355,7 +415,10 @@ export default function EditorCanvasPlayer({
         });
       })
     ).then(() => {
-      if (!cancelled) mediaMapRef.current = loaded;
+      if (!cancelled) {
+        mediaMapRef.current = loaded;
+        setRedrawTick((n) => n + 1);
+      }
     });
 
     return () => {
@@ -369,7 +432,6 @@ export default function EditorCanvasPlayer({
     };
   }, [slots]);
 
-  // Preload overlay image stickers
   useEffect(() => {
     let cancelled = false;
     const loadedOv = {};
@@ -389,7 +451,10 @@ export default function EditorCanvasPlayer({
           })
       )
     ).then(() => {
-      if (!cancelled) overlayImgMapRef.current = loadedOv;
+      if (!cancelled) {
+        overlayImgMapRef.current = loadedOv;
+        setRedrawTick((n) => n + 1);
+      }
     });
     return () => {
       cancelled = true;
@@ -448,6 +513,10 @@ export default function EditorCanvasPlayer({
           if (mediaObj?.type === "video") {
             const v = mediaObj.el;
             v.playbackRate = Math.max(0.25, Math.min(3, slot.speed || 1));
+            const repTime = (slot.replacement.trimStart || 0) + localT * (slot.speed || 1);
+            if (!playing && !v.seeking && Math.abs(v.currentTime - (repTime % (v.duration || 999))) > 0.08) {
+              v.currentTime = repTime % (v.duration || 999);
+            }
             if (playing && v.paused) v.play().catch(() => {});
             if (!playing && !v.paused) v.pause();
             drawMedia = v;
@@ -455,13 +524,13 @@ export default function EditorCanvasPlayer({
             drawMedia = mediaObj.el;
           }
         } else {
-          // Use live reference source video at sourceStartTime for unreplaced slots!
           const srcVid = sourceVideoRef.current;
           const desiredSrcTime =
             (slot.sourceStartTime ?? slot.startTime) + localT * (slot.speed || 1);
           if (srcVid && srcVid.readyState >= 2) {
             srcVid.playbackRate = Math.max(0.25, Math.min(3, slot.speed || 1));
-            if (Math.abs(srcVid.currentTime - desiredSrcTime) > (playing ? 0.25 : 0.08)) {
+            // Only issue seek when not already seeking to prevent frozen frames while scrubbing!
+            if (!srcVid.seeking && Math.abs(srcVid.currentTime - desiredSrcTime) > (playing ? 0.30 : 0.08)) {
               srcVid.currentTime = Math.min(srcVid.duration || desiredSrcTime, desiredSrcTime);
             }
             if (playing && srcVid.paused) srcVid.play().catch(() => {});
@@ -472,7 +541,7 @@ export default function EditorCanvasPlayer({
           }
         }
 
-        drawSlotOnCanvas(ctx, drawMedia, slot, localT, t, meta.beats, cw, ch);
+        drawSlotOnCanvas(ctx, drawMedia, slot, effectClips, t, meta.beats, cw, ch);
 
         if (idx > 0 && slot.transitionIn.type !== "cut" && slot.transitionIn.duration > 0.02) {
           const half = Math.min(slot.transitionIn.duration * 0.5, slot.duration * 0.35);
@@ -505,7 +574,7 @@ export default function EditorCanvasPlayer({
 
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [playing, showOriginal, cw, ch, slots, overlays, meta.duration, meta.beats, meta.audioUrl, audioMode, selectedOverlayId]);
+  }, [playing, showOriginal, cw, ch, slots, effectClips, overlays, meta.duration, meta.beats, meta.audioUrl, audioMode, selectedOverlayId]);
 
   const hitTestOverlay = (e) => {
     if (!canvasRef.current) return null;
@@ -561,6 +630,16 @@ export default function EditorCanvasPlayer({
     }
   };
 
+  const activeSelectedTextOv =
+    selectedOverlayId &&
+    (overlays || []).find(
+      (o) =>
+        o.id === selectedOverlayId &&
+        o.kind === "text" &&
+        currentTime >= o.startTime &&
+        currentTime <= o.endTime
+    );
+
   const inlineOv = inlineEditingId
     ? (overlays || []).find((o) => o.id === inlineEditingId && o.kind === "text")
     : null;
@@ -572,17 +651,17 @@ export default function EditorCanvasPlayer({
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
-          marginBottom: 10,
+          marginBottom: 8,
           gap: 8,
           flexWrap: "wrap",
         }}
       >
-        <div>
-          <h2 style={{ margin: 0, fontSize: "1.12rem" }}>{template.name}</h2>
-          <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <strong style={{ fontSize: "1rem" }}>{template.name}</strong>
+          <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
             {meta.width}×{meta.height} ({meta.aspectRatio}) • {meta.fps} FPS • {meta.duration.toFixed(2)}s
             {meta.bpm > 0 ? ` • ${Math.round(meta.bpm)} BPM` : ""}
-          </div>
+          </span>
         </div>
 
         <button
@@ -592,13 +671,12 @@ export default function EditorCanvasPlayer({
             setShowOriginal((v) => !v);
           }}
         >
-          <SplitSquareHorizontal size={14} />
-          {showOriginal ? "Viewing Original Video" : "Compare Original"}
+          <SplitSquareHorizontal size={13} />
+          {showOriginal ? "Viewing Original" : "Compare Original"}
         </button>
       </div>
 
       <div className="player-stage">
-        {/* Hidden reference video used for live unreplaced-slot video playback */}
         <video
           ref={sourceVideoRef}
           src={apiUrl(template.sourceVideoUrl)}
@@ -606,6 +684,7 @@ export default function EditorCanvasPlayer({
           muted
           playsInline
           preload="auto"
+          onSeeked={() => setRedrawTick((n) => n + 1)}
           style={{ display: "none" }}
         />
 
@@ -623,8 +702,31 @@ export default function EditorCanvasPlayer({
               onPointerUp={handleCanvasPointerUp}
               onPointerLeave={handleCanvasPointerUp}
               onDoubleClick={handleCanvasDoubleClick}
-              title="Click overlay to drag • Double-click text to edit directly"
+              title="Click text/sticker to drag • Double-click text to edit directly"
             />
+
+            {activeSelectedTextOv && !inlineOv && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  setPlaying(false);
+                  setInlineEditingId(activeSelectedTextOv.id);
+                }}
+                style={{
+                  position: "absolute",
+                  left: `${(activeSelectedTextOv.x ?? 0.5) * 100}%`,
+                  top: `${Math.max(8, (activeSelectedTextOv.y ?? 0.5) * 100 - 12)}%`,
+                  transform: "translate(-50%, -100%)",
+                  padding: "3px 8px",
+                  fontSize: "0.7rem",
+                  zIndex: 8,
+                }}
+              >
+                <Pencil size={11} /> Edit Text
+              </button>
+            )}
+
             {inlineOv && (
               <input
                 type="text"
@@ -641,12 +743,12 @@ export default function EditorCanvasPlayer({
                   left: `${(inlineOv.x ?? 0.5) * 100}%`,
                   top: `${(inlineOv.y ?? 0.5) * 100}%`,
                   transform: "translate(-50%, -50%)",
-                  width: "80%",
+                  width: "82%",
                   textAlign: "center",
                   fontWeight: 700,
-                  background: "rgba(10,12,20,0.92)",
+                  background: "rgba(10,12,20,0.94)",
                   border: "2px solid var(--accent)",
-                  zIndex: 10,
+                  zIndex: 12,
                 }}
               />
             )}
@@ -691,7 +793,7 @@ export default function EditorCanvasPlayer({
             }}
             style={{ flex: 1 }}
           />
-          <span style={{ fontSize: "0.78rem", color: "var(--text-muted)", minWidth: 82, textAlign: "right" }}>
+          <span style={{ fontSize: "0.78rem", color: "var(--text-muted)", minWidth: 86, textAlign: "right" }}>
             {currentTime.toFixed(2)}s / {meta.duration.toFixed(2)}s
           </span>
         </div>

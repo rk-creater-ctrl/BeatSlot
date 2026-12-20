@@ -130,6 +130,15 @@ class OverlaySpec(BaseModel):
     intensity: float = 0.5
 
 
+class EffectClipSpec(BaseModel):
+    id: str
+    label: str = ""
+    startTime: float
+    endTime: float
+    animation: AnimationSpec = Field(default_factory=AnimationSpec)
+    effects: EffectsSpec = Field(default_factory=EffectsSpec)
+
+
 class VideoMeta(BaseModel):
     width: int
     height: int
@@ -153,6 +162,7 @@ class VideoTemplate(BaseModel):
     createdAt: str
     meta: VideoMeta
     slots: list[SlotSpec] = Field(default_factory=list)
+    effectClips: list[EffectClipSpec] = Field(default_factory=list)
     overlays: list[OverlaySpec] = Field(default_factory=list)
     summaryTags: list[str] = Field(default_factory=list)
 
@@ -170,6 +180,10 @@ class SlotOverridePatch(BaseModel):
 
 class TemplateOverlaysPatch(BaseModel):
     overlays: list[OverlaySpec]
+
+
+class TemplateEffectClipsPatch(BaseModel):
+    effectClips: list[EffectClipSpec]
 
 
 class ReorderSlotsRequest(BaseModel):

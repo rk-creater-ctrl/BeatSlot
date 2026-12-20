@@ -32,8 +32,8 @@ export default function ExportPanel({
 
   return (
     <>
-      <div className="export-dock">
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+      <div className="export-bar">
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <div className="quality-group" title="Select export video quality">
             {QUALITIES.map((q) => (
               <button
@@ -45,15 +45,15 @@ export default function ExportPanel({
               </button>
             ))}
           </div>
-          <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
+          <span style={{ fontSize: "0.74rem", color: "var(--text-muted)" }}>
             {qualityDimensionsLabel(template.meta, quality)}
           </span>
 
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <Music size={15} style={{ color: "var(--text-muted)" }} />
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+            <Music size={14} style={{ color: "var(--text-muted)" }} />
             <select
               className="input"
-              style={{ width: "auto", padding: "6px 10px", fontSize: "0.8rem" }}
+              style={{ width: "auto", padding: "5px 9px", fontSize: "0.78rem" }}
               value={audioMode}
               onChange={(e) => {
                 const val = e.target.value;
@@ -92,77 +92,68 @@ export default function ExportPanel({
               download
               title="Download extracted audio song as MP3"
             >
-              <Music size={14} /> Download Song (MP3)
+              <Music size={13} /> Download Song (MP3)
             </a>
           )}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           {rendering ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 230 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 210 }}>
               <Loader2
-                size={18}
+                size={16}
                 style={{ animation: "spin 1s linear infinite", color: "var(--accent)" }}
               />
               <div style={{ flex: 1 }}>
-                <div style={{ fontSize: "0.78rem", marginBottom: 4 }}>
+                <div style={{ fontSize: "0.74rem", marginBottom: 3 }}>
                   {renderJob.message || `Rendering ${quality}...`} ({renderJob.progress}%)
                 </div>
-                <div className="progress-wrap" style={{ height: 6 }}>
+                <div className="progress-wrap" style={{ height: 5 }}>
                   <div className="progress-fill" style={{ width: `${renderJob.progress}%` }} />
                 </div>
               </div>
             </div>
           ) : (
-            <button className="btn btn-primary" onClick={onExportMp4}>
-              <Film size={16} /> Export {quality} MP4
+            <button className="btn btn-primary btn-sm" onClick={onExportMp4}>
+              <Film size={14} /> Export {quality} MP4
             </button>
           )}
 
           {exportedUrl && !rendering && (
-            <a className="btn btn-success" href={apiUrl(exportedUrl)} download>
-              <Download size={16} /> Download {exportedQuality || quality} MP4
+            <a className="btn btn-success btn-sm" href={apiUrl(exportedUrl)} download>
+              <Download size={14} /> Download {exportedQuality || quality} MP4
             </a>
           )}
         </div>
       </div>
 
       {exportedUrl && !rendering && (
-        <div className="card" style={{ marginTop: 22 }}>
+        <div className="card" style={{ marginBottom: 14 }}>
           <div
             style={{
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
               gap: 12,
-              marginBottom: 12,
+              marginBottom: 10,
               flexWrap: "wrap",
             }}
           >
             <div>
-              <h3 style={{ margin: 0, fontSize: "1.08rem" }}>
+              <h3 style={{ margin: 0, fontSize: "1rem" }}>
                 Exported {exportedQuality || quality} Video Ready
               </h3>
-              <div style={{ color: "var(--text-muted)", fontSize: "0.83rem" }}>
-                Rendered with edited animations, overlays, transitions, color grading &amp; synced audio
+              <div style={{ color: "var(--text-muted)", fontSize: "0.8rem" }}>
+                Rendered with independent animations, overlays, transitions &amp; synced audio
               </div>
             </div>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {template.meta.hasAudio && (
-                <a
-                  className="btn btn-sm"
-                  href={getSongDownloadUrl(template.projectId, "mp3")}
-                  download
-                >
-                  <Music size={14} /> Download Song (MP3)
-                </a>
-              )}
+            <div style={{ display: "flex", gap: 8 }}>
               <a className="btn btn-success btn-sm" href={apiUrl(exportedUrl)} download>
                 <Download size={14} /> Download {exportedQuality || quality} MP4
               </a>
             </div>
           </div>
-          <div className="ref-video-box" style={{ maxHeight: 420 }}>
+          <div className="ref-video-box" style={{ maxHeight: 340 }}>
             <video src={apiUrl(exportedUrl)} controls playsInline />
           </div>
         </div>
