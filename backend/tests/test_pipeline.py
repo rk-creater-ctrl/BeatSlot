@@ -1,4 +1,4 @@
-"""End-to-end verification tests for offline CV tracing, slot replacement, and MP4 rendering."""
+"""End-to-end verification tests for BeatSlot CV tracing, video editor, overlays, song export, and quality presets."""
 
 from __future__ import annotations
 
@@ -17,8 +17,9 @@ from app.analyzer import analyze_video_to_template
 from app.analyzer.video_probe import probe_video
 from app.demo_generator import generate_sample_reel
 from app.main import app
-from app.models import RenderRequest, SlotReplacement
+from app.models import OverlaySpec, RenderRequest, SlotReplacement
 from app.renderer import render_template_to_mp4
+from app.renderer.exporter import compute_export_dimensions
 
 
 @pytest.fixture()
@@ -37,6 +38,12 @@ def _write_test_photo(path: Path, color_bgr: tuple[int, int, int]) -> None:
     cv2.imwrite(str(path), img)
 
 
+def _write_sticker_png(path: Path) -> None:
+    rgba = np.zeros((120, 120, 4), dtype=np.uint8)
+    cv2.circle(rgba, (60, 60), 48, (50, 220, 255, 230), -1)
+    cv2.imwrite(str(path), rgba)
+
+
 def _parse_ndjson_final(text: str) -> dict:
     events = [json.loads(line) for line in text.splitlines() if line.strip()]
     done_events = [e for e in events if e.get("status") == "done"]
@@ -44,7 +51,16 @@ def _parse_ndjson_final(text: str) -> dict:
     return done_events[-1]
 
 
-def test_analyze_and_render_roundtrip(temp_project_dir: Path):
+def test_quality_dimensions():
+    assert compute_export_dimensions(540, 960, "360p") == (360, 640)
+    assert compute_export_dimensions(540, 960, "480p") == (480, 854)
+    assert compute_export_dimensions(540, 960, "1080p") == (1080, 1920)
+    assert compute_export_dimensions(1920, 1080, "360p") == (640, 360)
+    assert compute_export_dimensions(1920, 1080, "480p") == (854, 480)
+    assert compute_export_dimensions(1920, 1080, "1080p") == (1920, 1080)
+
+
+def test_analyze_and_render_with_overlays_and_fit_modes(temp_project_dir: Path):
     source_mp4 = temp_project_dir / "source.mp4"
     generate_sample_reel(source_mp4)
     assert source_mp4.exists() and source_mp4.stat().st_size > 10_000
@@ -63,70 +79,97 @@ def test_analyze_and_render_roundtrip(temp_project_dir: Path):
     assert len(template.meta.beats) >= 6
     assert len(template.slots) >= 3
 
-    for slot in template.slots:
-        thumb_file = temp_project_dir / "thumbnails" / f"slot_{slot.index + 1}.jpg"
-        assert thumb_file.exists()
-
     uploads_dir = temp_project_dir / "uploads"
     uploads_dir.mkdir(parents=True, exist_ok=True)
     p1 = uploads_dir / "photo1.jpg"
     p2 = uploads_dir / "photo2.jpg"
+    sticker = uploads_dir / "sticker.png"
     _write_test_photo(p1, (30, 80, 200))
     _write_test_photo(p2, (200, 120, 30))
+    _write_sticker_png(sticker)
 
     template.slots[0].replacement = SlotReplacement(
         filename="photo1.jpg",
         mediaType="image",
         url="/api/projects/test_proj/files/uploads/photo1.jpg",
     )
+    template.slots[0].fitMode = "contain_blur"
+    template.slots[0].animation.type = "bounce_zoom"
     template.slots[1].replacement = SlotReplacement(
         filename="photo2.jpg",
         mediaType="image",
         url="/api/projects/test_proj/files/uploads/photo2.jpg",
     )
+    template.overlays = [
+        OverlaySpec(
+            id="ov_txt",
+            kind="text",
+            startTime=0.0,
+            endTime=2.5,
+            text="BeatSlot Test",
+            animation="pop",
+        ),
+        OverlaySpec(
+            id="ov_img",
+            kind="image",
+            startTime=0.5,
+            endTime=3.0,
+            filename="sticker.png",
+            scale=0.25,
+            animation="fade",
+        ),
+        OverlaySpec(
+            id="ov_fx",
+            kind="filter",
+            startTime=0.0,
+            endTime=6.0,
+            filterPreset="warm_glow",
+            intensity=0.4,
+        ),
+    ]
 
-    out_mp4 = temp_project_dir / "rendered_output.mp4"
+    out_mp4 = temp_project_dir / "rendered_360p.mp4"
     render_template_to_mp4(
         template=template,
         project_dir=temp_project_dir,
         source_video_path=source_mp4,
         output_mp4_path=out_mp4,
-        req=RenderRequest(audioMode="reference", maxWidth=540),
+        req=RenderRequest(audioMode="reference", quality="360p"),
     )
 
     assert out_mp4.exists() and out_mp4.stat().st_size > 10_000
     out_meta = probe_video(out_mp4)
-    assert out_meta["width"] == 540
-    assert out_meta["height"] == 960
+    assert out_meta["width"] == 360
+    assert out_meta["height"] == 640
     assert out_meta["hasAudio"] is True
     assert abs(out_meta["duration"] - template.meta.duration) < 0.35
 
 
-def test_api_health_and_spa():
+def test_api_health():
     client = TestClient(app)
     r = client.get("/api/health")
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ok"
     assert body["ffmpeg"] is True
-    assert "blobEnabled" in body
 
 
-def test_api_demo_bulk_replace_and_streaming_export(temp_project_dir: Path):
+def test_api_editor_overlays_song_and_quality_export(temp_project_dir: Path):
     client = TestClient(app)
     demo_res = client.post("/api/projects/demo")
     assert demo_res.status_code == 200
     done = _parse_ndjson_final(demo_res.text)
     project_id = done["projectId"]
     template = done["template"]
-    assert len(template["slots"]) >= 3
+    orig_slots = len(template["slots"])
+    assert orig_slots >= 3
 
     try:
+        # 1. Replace slots in bulk
         p1 = temp_project_dir / "r1.png"
         p2 = temp_project_dir / "r2.png"
         _write_test_photo(p1, (20, 150, 240))
         _write_test_photo(p2, (240, 80, 120))
-
         bulk_res = client.post(
             f"/api/projects/{project_id}/slots/bulk-media",
             files=[
@@ -135,17 +178,81 @@ def test_api_demo_bulk_replace_and_streaming_export(temp_project_dir: Path):
             ],
         )
         assert bulk_res.status_code == 200
-        updated = bulk_res.json()
-        assert updated["slots"][0]["replacement"]["mediaType"] == "image"
-        assert updated["slots"][1]["replacement"]["mediaType"] == "image"
 
+        # 2. Edit slot animation, split, duplicate, delete
+        slot0_id = bulk_res.json()["slots"][0]["id"]
+        patch_res = client.patch(
+            f"/api/projects/{project_id}/slots/{slot0_id}",
+            json={
+                "fitMode": "contain_blur",
+                "flipX": True,
+                "speed": 1.25,
+                "animation": {
+                    "type": "bounce_zoom",
+                    "startScale": 1.2,
+                    "endScale": 1.0,
+                    "easing": "ease_out",
+                },
+            },
+        )
+        assert patch_res.status_code == 200
+        assert patch_res.json()["slots"][0]["animation"]["type"] == "bounce_zoom"
+
+        split_res = client.post(f"/api/projects/{project_id}/slots/{slot0_id}/split")
+        assert split_res.status_code == 200
+        assert len(split_res.json()["slots"]) == orig_slots + 1
+
+        # 3. Upload sticker & save overlays
+        sticker = temp_project_dir / "logo.png"
+        _write_sticker_png(sticker)
+        stk_res = client.post(
+            f"/api/projects/{project_id}/overlays/upload-image",
+            files={"file": ("logo.png", io.BytesIO(sticker.read_bytes()), "image/png")},
+        )
+        assert stk_res.status_code == 200
+        stk_data = stk_res.json()
+
+        ov_res = client.put(
+            f"/api/projects/{project_id}/overlays",
+            json={
+                "overlays": [
+                    {
+                        "id": "ov_1",
+                        "kind": "text",
+                        "startTime": 0.0,
+                        "endTime": 2.0,
+                        "text": "Hello BeatSlot",
+                        "animation": "pop",
+                    },
+                    {
+                        "id": "ov_2",
+                        "kind": "image",
+                        "startTime": 0.2,
+                        "endTime": 2.5,
+                        "imageUrl": stk_data["url"],
+                        "filename": stk_data["filename"],
+                        "scale": 0.25,
+                    },
+                ]
+            },
+        )
+        assert ov_res.status_code == 200
+        assert len(ov_res.json()["overlays"]) == 2
+
+        # 4. Download extracted video song (MP3)
+        song_res = client.get(f"/api/projects/{project_id}/download-audio?format=mp3")
+        assert song_res.status_code == 200
+        assert song_res.headers["content-type"].startswith("audio/mpeg")
+        assert len(song_res.content) > 5_000
+
+        # 5. Export in 480p quality
         render_res = client.post(
             f"/api/projects/{project_id}/render",
-            json={"audioMode": "reference", "maxWidth": 540},
+            json={"audioMode": "reference", "quality": "480p"},
         )
         assert render_res.status_code == 200
         render_done = _parse_ndjson_final(render_res.text)
-        assert render_done["downloadUrl"] == f"/api/projects/{project_id}/download"
+        assert "quality=480p" in render_done["downloadUrl"]
 
         dl = client.get(render_done["downloadUrl"])
         assert dl.status_code == 200

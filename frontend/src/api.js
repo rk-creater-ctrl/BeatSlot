@@ -279,6 +279,88 @@ export async function patchSlot(projectId, slotId, patch) {
   );
 }
 
+export async function applySlotToAll(projectId, slotId) {
+  return handleJson(
+    await fetch(apiUrl(`/api/projects/${projectId}/slots/${slotId}/apply-all`), {
+      method: "POST",
+    })
+  );
+}
+
+export async function splitSlot(projectId, slotId) {
+  return handleJson(
+    await fetch(apiUrl(`/api/projects/${projectId}/slots/${slotId}/split`), {
+      method: "POST",
+    })
+  );
+}
+
+export async function duplicateSlot(projectId, slotId) {
+  return handleJson(
+    await fetch(apiUrl(`/api/projects/${projectId}/slots/${slotId}/duplicate`), {
+      method: "POST",
+    })
+  );
+}
+
+export async function deleteSlot(projectId, slotId) {
+  return handleJson(
+    await fetch(apiUrl(`/api/projects/${projectId}/slots/${slotId}`), {
+      method: "DELETE",
+    })
+  );
+}
+
+export async function reorderSlots(projectId, slotIds) {
+  return handleJson(
+    await fetch(apiUrl(`/api/projects/${projectId}/slots/reorder`), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slotIds }),
+    })
+  );
+}
+
+export async function saveOverlays(projectId, overlays) {
+  return handleJson(
+    await fetch(apiUrl(`/api/projects/${projectId}/overlays`), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ overlays }),
+    })
+  );
+}
+
+export async function uploadOverlayImage(projectId, file) {
+  const caps = await getCapabilities();
+  if (caps.blobEnabled) {
+    const uploaded = await uploadFileToBlob(
+      file,
+      `vtm/${projectId}/overlays`,
+      caps.blobAccess
+    );
+    return handleJson(
+      await fetch(apiUrl(`/api/projects/${projectId}/overlays/register-image-blob`), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          blobUrl: uploaded.url,
+          filename: file.name,
+        }),
+      })
+    );
+  }
+
+  const fd = new FormData();
+  fd.append("file", file);
+  return handleJson(
+    await fetch(apiUrl(`/api/projects/${projectId}/overlays/upload-image`), {
+      method: "POST",
+      body: fd,
+    })
+  );
+}
+
 export async function uploadCustomAudio(projectId, file) {
   const caps = await getCapabilities();
   if (caps.blobEnabled) {
@@ -307,6 +389,10 @@ export async function uploadCustomAudio(projectId, file) {
       body: fd,
     })
   );
+}
+
+export function getSongDownloadUrl(projectId, format = "mp3") {
+  return apiUrl(`/api/projects/${projectId}/download-audio?format=${format}`);
 }
 
 export async function startRender(projectId, payload, onProgress) {

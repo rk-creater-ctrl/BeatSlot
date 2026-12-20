@@ -90,6 +90,20 @@ def analyze_transition(
                 t_type = "slide_up" if norm_vy < 0 else "slide_down"
             return TransitionSpec(type=t_type, duration=dur)
 
+        # 4b. Radial zoom burst right before cut -> zoom_in transition.
+        pts0 = cv2.goodFeaturesToTrack(a_prev, maxCorners=80, qualityLevel=0.02, minDistance=10)
+        if pts0 is not None and len(pts0) >= 8:
+            pts1, st, _ = cv2.calcOpticalFlowPyrLK(a_prev, a_last, pts0, None)
+            if pts1 is not None and st is not None:
+                g0, g1 = pts0[st.ravel() == 1], pts1[st.ravel() == 1]
+                if len(g0) >= 6:
+                    M, _ = cv2.estimateAffinePartial2D(g0, g1, method=cv2.RANSAC, ransacReprojThreshold=3.0)
+                    if M is not None:
+                        step_scale = float((M[0, 0] ** 2 + M[1, 0] ** 2) ** 0.5)
+                        if step_scale > 1.045:
+                            dur = round(_clamp(8.0 / max(10.0, fps), 0.22, 0.45), 2)
+                            return TransitionSpec(type="zoom_in", duration=dur)
+
     # 5. Crossfade / dissolve check: does a frame right on the cut match a linear blend of A and B?
     if len(frames_before) >= 3 and len(frames_after) >= 3:
         a_ref = frames_before[0].astype(np.float32)

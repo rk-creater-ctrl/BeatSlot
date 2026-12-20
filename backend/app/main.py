@@ -1,4 +1,4 @@
-"""FastAPI server supporting local disk mode and stateless Vercel Container + Blob mode."""
+"""FastAPI server supporting BeatSlot studio editing, overlays, song export, quality presets, and Vercel Blob."""
 
 from __future__ import annotations
 
@@ -6,17 +6,19 @@ import json
 import mimetypes
 import os
 import queue
+import subprocess
 import threading
 import uuid
 from pathlib import Path
 from typing import Iterator, Literal, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .analyzer import analyze_video_to_template
+from .analyzer.pipeline import _build_slot_labels
 from .config import (
     FRONTEND_DIST_DIR,
     MAX_UPLOAD_MB,
@@ -27,11 +29,15 @@ from .config import (
 from .demo_generator import generate_sample_reel
 from .models import (
     AnalyzeBlobRequest,
+    QualityPreset,
     RegisterAudioBlobRequest,
     RegisterBulkSlotBlobsRequest,
     RenderRequest,
+    ReorderSlotsRequest,
     SlotOverridePatch,
     SlotReplacement,
+    SlotSpec,
+    TemplateOverlaysPatch,
     VideoTemplate,
 )
 from .renderer import render_template_to_mp4
@@ -53,7 +59,7 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".ogg"}
 
-app = FastAPI(title="BeatSlot — Video Template Maker API", version="2.0.0")
+app = FastAPI(title="BeatSlot — Video Template Maker API", version="2.1.0")
 
 cors_origins_env = os.getenv("VTM_CORS_ORIGINS", "*").strip()
 cors_origins = (
@@ -90,6 +96,21 @@ def _classify_media_type(filename: str, content_type: Optional[str]) -> Literal[
         if content_type.startswith("video/"):
             return "video"
     raise HTTPException(status_code=400, detail=f"Unsupported media file type: {filename}")
+
+
+def _reflow_slots(template: VideoTemplate) -> VideoTemplate:
+    """Recompute slot indices, startTime, endTime, detectedLabels, and total meta.duration."""
+    cursor = 0.0
+    for idx, sl in enumerate(template.slots):
+        dur = max(0.25, round(sl.duration, 3))
+        sl.index = idx
+        sl.duration = dur
+        sl.startTime = round(cursor, 3)
+        cursor += dur
+        sl.endTime = round(cursor, 3)
+        sl.detectedLabels = _build_slot_labels(sl)
+    template.meta.duration = round(max(0.25, cursor), 3)
+    return template
 
 
 async def _save_upload(upload: UploadFile, dest_path: Path) -> int:
@@ -182,7 +203,6 @@ async def analyze_uploaded_video(
     file: UploadFile = File(...),
     name: Optional[str] = Form(None),
 ) -> StreamingResponse:
-    """Local/small upload analysis endpoint streaming NDJSON progress."""
     ext = Path(file.filename or "video.mp4").suffix.lower() or ".mp4"
     if ext not in VIDEO_EXTS and not (file.content_type or "").startswith("video/"):
         raise HTTPException(
@@ -226,7 +246,6 @@ async def analyze_uploaded_video(
 
 @app.post("/api/projects/analyze-blob")
 def analyze_blob_video(req: AnalyzeBlobRequest) -> StreamingResponse:
-    """Vercel Blob analysis endpoint: downloads client-uploaded Blob video and streams progress."""
     if not is_blob_configured():
         raise HTTPException(status_code=400, detail="Vercel Blob is not configured")
 
@@ -253,7 +272,6 @@ def analyze_blob_video(req: AnalyzeBlobRequest) -> StreamingResponse:
             if get_blob_access() == "public":
                 template.sourceVideoUrl = req.blobUrl
             else:
-                # Copy/store under deterministic pathname for private streaming
                 store_file(project_id, source_path.name, source_path)
 
             emit({"status": "running", "progress": 96, "message": "Saving template & thumbnails"})
@@ -275,7 +293,6 @@ def analyze_blob_video(req: AnalyzeBlobRequest) -> StreamingResponse:
 
 @app.post("/api/projects/demo")
 def create_demo_project() -> StreamingResponse:
-    """Generate a beat-synced sample Reel, trace it, and stream NDJSON progress."""
     project_id = uuid.uuid4().hex[:12]
     workdir = create_workdir(project_id)
     source_path = workdir / "source.mp4"
@@ -396,7 +413,6 @@ async def upload_bulk_slot_media(
 
 @app.post("/api/projects/{project_id}/slots/register-blobs", response_model=VideoTemplate)
 def register_slot_blobs(project_id: str, req: RegisterBulkSlotBlobsRequest) -> VideoTemplate:
-    """Register one or more replacement photos/videos already uploaded directly to Vercel Blob."""
     template = load_template(project_id)
     access = get_blob_access() if is_blob_configured() else "public"
 
@@ -413,12 +429,11 @@ def register_slot_blobs(project_id: str, req: RegisterBulkSlotBlobsRequest) -> V
         media_type = _classify_media_type(item.filename, item.contentType)
         fallback_ext = ".jpg" if media_type == "image" else ".mp4"
         saved_name = _safe_filename(item.filename, fallback_ext)
-
-        if access == "public":
-            serving_url = item.blobUrl
-        else:
-            # Store deterministic reference via API proxy pointing at blobUrl
-            serving_url = f"/api/projects/{project_id}/blob-proxy?target={item.blobUrl}"
+        serving_url = (
+            item.blobUrl
+            if access == "public"
+            else f"/api/projects/{project_id}/blob-proxy?target={item.blobUrl}"
+        )
 
         slot.replacement = SlotReplacement(
             filename=saved_name,
@@ -449,14 +464,167 @@ def patch_slot(project_id: str, slot_id: str, patch: SlotOverridePatch) -> Video
     slot = next((s for s in template.slots if s.id == slot_id), None)
     if slot is None:
         raise HTTPException(status_code=404, detail="Slot not found")
+
     if patch.animation is not None:
         slot.animation = patch.animation
     if patch.transitionIn is not None:
         slot.transitionIn = patch.transitionIn
     if patch.effects is not None:
         slot.effects = patch.effects
+    if patch.fitMode is not None:
+        slot.fitMode = patch.fitMode
+    if patch.speed is not None:
+        slot.speed = max(0.25, min(3.0, patch.speed))
+    if patch.flipX is not None:
+        slot.flipX = patch.flipX
+    if patch.trimStart is not None and slot.replacement is not None:
+        slot.replacement.trimStart = max(0.0, patch.trimStart)
+    if patch.duration is not None:
+        slot.duration = max(0.25, min(30.0, patch.duration))
+
+    _reflow_slots(template)
     save_template(template)
     return template
+
+
+@app.post("/api/projects/{project_id}/slots/{slot_id}/apply-all", response_model=VideoTemplate)
+def apply_slot_style_to_all(project_id: str, slot_id: str) -> VideoTemplate:
+    """Copy the selected slot's animation, fitMode, and effects to every slot."""
+    template = load_template(project_id)
+    src = next((s for s in template.slots if s.id == slot_id), None)
+    if src is None:
+        raise HTTPException(status_code=404, detail="Slot not found")
+    for sl in template.slots:
+        sl.animation = src.animation.model_copy(deep=True)
+        sl.effects = src.effects.model_copy(deep=True)
+        sl.fitMode = src.fitMode
+        sl.detectedLabels = _build_slot_labels(sl)
+    save_template(template)
+    return template
+
+
+@app.post("/api/projects/{project_id}/slots/{slot_id}/split", response_model=VideoTemplate)
+def split_slot(project_id: str, slot_id: str) -> VideoTemplate:
+    template = load_template(project_id)
+    idx = next((i for i, s in enumerate(template.slots) if s.id == slot_id), None)
+    if idx is None:
+        raise HTTPException(status_code=404, detail="Slot not found")
+    sl = template.slots[idx]
+    if sl.duration < 0.5:
+        raise HTTPException(status_code=400, detail="Slot is too short to split (minimum 0.5s)")
+
+    half = round(sl.duration * 0.5, 3)
+    other = round(sl.duration - half, 3)
+    sl.duration = half
+    new_slot = SlotSpec(
+        id=f"slot_{uuid.uuid4().hex[:6]}",
+        index=idx + 1,
+        startTime=0.0,
+        endTime=0.0,
+        duration=other,
+        thumbnailUrl=sl.thumbnailUrl,
+        fitMode=sl.fitMode,
+        speed=sl.speed,
+        flipX=sl.flipX,
+        animation=sl.animation.model_copy(deep=True),
+        transitionIn=sl.transitionIn.model_copy(deep=True),
+        effects=sl.effects.model_copy(deep=True),
+        replacement=sl.replacement.model_copy(deep=True) if sl.replacement else None,
+    )
+    template.slots.insert(idx + 1, new_slot)
+    _reflow_slots(template)
+    save_template(template)
+    return template
+
+
+@app.post("/api/projects/{project_id}/slots/{slot_id}/duplicate", response_model=VideoTemplate)
+def duplicate_slot(project_id: str, slot_id: str) -> VideoTemplate:
+    template = load_template(project_id)
+    idx = next((i for i, s in enumerate(template.slots) if s.id == slot_id), None)
+    if idx is None:
+        raise HTTPException(status_code=404, detail="Slot not found")
+    sl = template.slots[idx]
+    dup = sl.model_copy(deep=True)
+    dup.id = f"slot_{uuid.uuid4().hex[:6]}"
+    template.slots.insert(idx + 1, dup)
+    _reflow_slots(template)
+    save_template(template)
+    return template
+
+
+@app.delete("/api/projects/{project_id}/slots/{slot_id}", response_model=VideoTemplate)
+def delete_slot(project_id: str, slot_id: str) -> VideoTemplate:
+    template = load_template(project_id)
+    if len(template.slots) <= 1:
+        raise HTTPException(status_code=400, detail="Cannot delete the last remaining slot")
+    before = len(template.slots)
+    template.slots = [s for s in template.slots if s.id != slot_id]
+    if len(template.slots) == before:
+        raise HTTPException(status_code=404, detail="Slot not found")
+    _reflow_slots(template)
+    save_template(template)
+    return template
+
+
+@app.post("/api/projects/{project_id}/slots/reorder", response_model=VideoTemplate)
+def reorder_slots(project_id: str, req: ReorderSlotsRequest) -> VideoTemplate:
+    template = load_template(project_id)
+    by_id = {s.id: s for s in template.slots}
+    reordered = [by_id[sid] for sid in req.slotIds if sid in by_id]
+    remaining = [s for s in template.slots if s.id not in set(req.slotIds)]
+    template.slots = reordered + remaining
+    _reflow_slots(template)
+    save_template(template)
+    return template
+
+
+@app.put("/api/projects/{project_id}/overlays", response_model=VideoTemplate)
+def update_overlays(project_id: str, req: TemplateOverlaysPatch) -> VideoTemplate:
+    template = load_template(project_id)
+    template.overlays = req.overlays
+    save_template(template)
+    return template
+
+
+@app.post("/api/projects/{project_id}/overlays/upload-image")
+async def upload_overlay_image(project_id: str, file: UploadFile = File(...)) -> dict:
+    load_template(project_id)
+    media_type = _classify_media_type(file.filename or "", file.content_type)
+    if media_type != "image":
+        raise HTTPException(status_code=400, detail="Overlay sticker must be an image file")
+    ext = Path(file.filename or "sticker.png").suffix.lower() or ".png"
+    saved_name = _safe_filename(file.filename or f"overlay{ext}", ext)
+    workdir = create_workdir(project_id)
+    try:
+        dest = workdir / "uploads" / saved_name
+        await _save_upload(file, dest)
+        url = store_file(project_id, f"uploads/{saved_name}", dest)
+        return {
+            "filename": saved_name,
+            "url": url,
+            "blobUrl": url if is_blob_configured() else None,
+        }
+    finally:
+        cleanup_workdir(project_id, workdir)
+
+
+@app.post("/api/projects/{project_id}/overlays/register-image-blob")
+def register_overlay_image_blob(project_id: str, req: RegisterAudioBlobRequest) -> dict:
+    load_template(project_id)
+    ext = Path(req.filename or "sticker.png").suffix.lower() or ".png"
+    if ext not in IMAGE_EXTS:
+        raise HTTPException(status_code=400, detail="Overlay sticker must be an image file")
+    saved_name = _safe_filename(req.filename, ext)
+    serving_url = (
+        req.blobUrl
+        if (is_blob_configured() and get_blob_access() == "public")
+        else f"/api/projects/{project_id}/blob-proxy?target={req.blobUrl}"
+    )
+    return {
+        "filename": saved_name,
+        "url": serving_url,
+        "blobUrl": req.blobUrl,
+    }
 
 
 @app.post("/api/projects/{project_id}/audio")
@@ -496,32 +664,84 @@ def register_custom_audio_blob(project_id: str, req: RegisterAudioBlobRequest) -
     return {"filename": saved_name, "url": template.customAudioUrl}
 
 
+@app.get("/api/projects/{project_id}/download-audio")
+def download_project_song(
+    project_id: str,
+    format: Literal["mp3", "m4a", "wav"] = Query("mp3"),
+):
+    """Extract and download the reference video's song/audio track in MP3, M4A, or WAV."""
+    template = load_template(project_id)
+    if not template.meta.hasAudio:
+        raise HTTPException(status_code=404, detail="Reference video has no audio track")
+
+    safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in template.name)[:40] or "video"
+    out_filename = f"{safe_name}_song.{format}"
+    media_type = {
+        "mp3": "audio/mpeg",
+        "m4a": "audio/mp4",
+        "wav": "audio/wav",
+    }[format]
+
+    workdir = create_workdir(project_id)
+    try:
+        src_m4a = workdir / "reference_audio.m4a"
+        if is_blob_configured():
+            download_to_path(blob_pathname(project_id, "reference_audio.m4a"), src_m4a)
+        elif not src_m4a.exists():
+            raise HTTPException(status_code=404, detail="Extracted audio file missing")
+
+        if format == "m4a":
+            data = src_m4a.read_bytes()
+        else:
+            out_audio = workdir / f"song_export.{format}"
+            ffmpeg = find_ffmpeg()
+            codec_args = (
+                ["-c:a", "libmp3lame", "-q:a", "2"]
+                if format == "mp3"
+                else ["-c:a", "pcm_s16le"]
+            )
+            cmd = [ffmpeg, "-y", "-i", str(src_m4a), *codec_args, str(out_audio)]
+            res = subprocess.run(cmd, capture_output=True)
+            if res.returncode != 0 or not out_audio.exists():
+                raise HTTPException(status_code=500, detail="Audio conversion failed")
+            data = out_audio.read_bytes()
+
+        return StreamingResponse(
+            iter([data]),
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{out_filename}"'},
+        )
+    finally:
+        cleanup_workdir(project_id, workdir)
+
+
 @app.post("/api/projects/{project_id}/render")
 def start_render(project_id: str, req: RenderRequest) -> StreamingResponse:
-    """Render template with replaced slots to MP4 and stream NDJSON progress."""
     template = load_template(project_id)
     workdir = create_workdir(project_id)
+    quality: QualityPreset = req.quality
 
     def work(emit) -> None:
         try:
-            emit({"status": "running", "progress": 3, "message": "Preparing media assets"})
+            emit({"status": "running", "progress": 3, "message": f"Preparing {quality} render"})
             blob_on = is_blob_configured()
-
-            # Ensure source video exists locally if any slot is unreplaced
             needs_source = any(s.replacement is None for s in template.slots)
             source_video = workdir / "source.mp4"
+
             if blob_on:
                 if needs_source:
                     src_target = template.sourceBlobUrl or blob_pathname(project_id, "source.mp4")
                     download_to_path(src_target, source_video)
-                # Download replacement media for replaced slots
                 for slot in template.slots:
                     if slot.replacement is not None:
                         target = slot.replacement.blobUrl or blob_pathname(
                             project_id, f"uploads/{slot.replacement.filename}"
                         )
                         download_to_path(target, workdir / "uploads" / slot.replacement.filename)
-                # Download audio if needed
+                for ov in template.overlays:
+                    if ov.kind == "image" and ov.filename and (ov.imageBlobUrl or ov.imageUrl):
+                        target = ov.imageBlobUrl or blob_pathname(project_id, f"uploads/{ov.filename}")
+                        download_to_path(target, workdir / "uploads" / ov.filename)
                 if req.audioMode == "reference" and template.meta.hasAudio:
                     download_to_path(
                         blob_pathname(project_id, "reference_audio.m4a"),
@@ -533,9 +753,11 @@ def start_render(project_id: str, req: RenderRequest) -> StreamingResponse:
                         workdir / "uploads" / req.customAudioFilename,
                     )
             else:
-                source_video = _find_local_source_video(workdir)
+                if needs_source:
+                    source_video = _find_local_source_video(workdir)
 
-            out_mp4 = workdir / "rendered_output.mp4"
+            out_name = f"rendered_{quality}.mp4"
+            out_mp4 = workdir / out_name
             render_template_to_mp4(
                 template=template,
                 project_dir=workdir,
@@ -547,15 +769,16 @@ def start_render(project_id: str, req: RenderRequest) -> StreamingResponse:
                 ),
             )
 
-            emit({"status": "running", "progress": 97, "message": "Publishing rendered MP4"})
+            emit({"status": "running", "progress": 97, "message": f"Publishing {quality} MP4"})
             if blob_on:
-                store_file(project_id, "rendered_output.mp4", out_mp4, cache_max_age=60)
-            download_url = f"/api/projects/{project_id}/download"
+                store_file(project_id, out_name, out_mp4, cache_max_age=60)
+            download_url = f"/api/projects/{project_id}/download?quality={quality}"
             emit(
                 {
                     "status": "done",
                     "progress": 100,
-                    "message": "Render complete",
+                    "quality": quality,
+                    "message": f"{quality} export ready",
                     "downloadUrl": download_url,
                 }
             )
@@ -573,21 +796,14 @@ def _stream_blob_response(
     from vercel.blob import BlobNotFoundError, sync as blob
 
     access = get_blob_access()
-    if access == "public" and not download_filename:
+    if access == "public":
         try:
             head = blob.head_blob(pathname_or_url)
-            return RedirectResponse(url=head.url, status_code=307)
+            target_url = head.download_url if download_filename else head.url
+            return RedirectResponse(url=target_url, status_code=307)
         except BlobNotFoundError:
             raise HTTPException(status_code=404, detail="File not found")
 
-    if access == "public" and download_filename:
-        try:
-            head = blob.head_blob(pathname_or_url)
-            return RedirectResponse(url=head.download_url, status_code=307)
-        except BlobNotFoundError:
-            raise HTTPException(status_code=404, detail="File not found")
-
-    # Private store: stream directly (streaming responses are exempt from 4.5 MB cap).
     headers = {}
     if download_filename:
         headers["Content-Disposition"] = f'attachment; filename="{download_filename}"'
@@ -609,19 +825,32 @@ def proxy_private_blob(project_id: str, target: str):
 
 
 @app.get("/api/projects/{project_id}/download")
-def download_rendered_mp4(project_id: str):
+def download_rendered_mp4(
+    project_id: str,
+    quality: QualityPreset = Query("1080p"),
+):
     template = load_template(project_id)
-    safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in template.name)[:40] or "template"
-    filename = f"{safe_name}_remake.mp4"
+    safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in template.name)[:40] or "beatslot"
+    filename = f"{safe_name}_{quality}.mp4"
+    target_rel = f"rendered_{quality}.mp4"
 
     if is_blob_configured():
-        return _stream_blob_response(
-            blob_pathname(project_id, "rendered_output.mp4"),
-            media_type="video/mp4",
-            download_filename=filename,
-        )
+        try:
+            return _stream_blob_response(
+                blob_pathname(project_id, target_rel),
+                media_type="video/mp4",
+                download_filename=filename,
+            )
+        except HTTPException:
+            return _stream_blob_response(
+                blob_pathname(project_id, "rendered_output.mp4"),
+                media_type="video/mp4",
+                download_filename=filename,
+            )
 
-    mp4_path = PROJECTS_DIR / project_id / "rendered_output.mp4"
+    mp4_path = PROJECTS_DIR / project_id / target_rel
+    if not mp4_path.exists():
+        mp4_path = PROJECTS_DIR / project_id / "rendered_output.mp4"
     if not mp4_path.exists():
         raise HTTPException(status_code=404, detail="Rendered video not found; run export first")
     return FileResponse(path=mp4_path, media_type="video/mp4", filename=filename)
@@ -643,7 +872,6 @@ def serve_project_file(project_id: str, file_path: str):
     return FileResponse(path=target)
 
 
-# Serve built React frontend when running in single-server mode.
 if FRONTEND_DIST_DIR.exists() and (FRONTEND_DIST_DIR / "index.html").exists():
     assets_dir = FRONTEND_DIST_DIR / "assets"
     if assets_dir.exists():

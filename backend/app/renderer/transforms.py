@@ -1,4 +1,4 @@
-"""Sub-pixel frame transforms, animations, beat-pulse, glitch, and color grading."""
+"""Sub-pixel frame transforms, animations, fit modes, beat-pulse, glitch, and color grading."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ def ease_progress(t: float, mode: str) -> float:
         return t
     if mode == "ease_out":
         return 1.0 - (1.0 - t) ** 3
-    # ease_in_out cubic
     if t < 0.5:
         return 4.0 * t * t * t
     return 1.0 - ((-2.0 * t + 2.0) ** 3) / 2.0
@@ -38,17 +37,45 @@ def fit_cover(frame_bgr: np.ndarray, target_w: int, target_h: int) -> np.ndarray
     return resized[y0 : y0 + target_h, x0 : x0 + target_w].copy()
 
 
+def fit_media(
+    frame_bgr: np.ndarray,
+    target_w: int,
+    target_h: int,
+    fit_mode: str = "cover",
+    flip_x: bool = False,
+) -> np.ndarray:
+    """Fit media into target_w x target_h using cover crop or contain-with-blurred-background."""
+    src = cv2.flip(frame_bgr, 1) if flip_x else frame_bgr
+    if fit_mode != "contain_blur":
+        return fit_cover(src, target_w, target_h)
+
+    bg = fit_cover(src, target_w, target_h)
+    k = max(15, (min(target_w, target_h) // 16) | 1)
+    bg = cv2.GaussianBlur(bg, (k, k), 0)
+    bg = cv2.convertScaleAbs(bg, alpha=0.65, beta=0)
+
+    h, w = src.shape[:2]
+    scale = min(target_w / float(w), target_h / float(h))
+    fg_w = max(2, min(target_w, int(round(w * scale))))
+    fg_h = max(2, min(target_h, int(round(h * scale))))
+    interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+    fg = cv2.resize(src, (fg_w, fg_h), interpolation=interp)
+
+    x0 = (target_w - fg_w) // 2
+    y0 = (target_h - fg_h) // 2
+    bg[y0 : y0 + fg_h, x0 : x0 + fg_w] = fg
+    return bg
+
+
 @lru_cache(maxsize=8)
 def _vignette_mask(w: int, h: int) -> np.ndarray:
     y = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
     x = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
     r2 = np.clip((x * x + y * y) * 0.5, 0.0, 1.0)
-    # Smooth radial falloff (1 at center -> 0 at extreme corners)
     return r2[..., None]
 
 
 def _beat_envelope(time_sec: float, beats: list[float]) -> float:
-    """Return 0..1 pulse strength decaying sharply after each beat."""
     if not beats:
         return 0.0
     best = 0.0
@@ -69,16 +96,25 @@ def apply_animation(
     beats: list[float],
     beat_pulse: float = 0.0,
 ) -> np.ndarray:
-    """Apply zoom, pan, rotation, camera shake, and beat-pulse zoom using sub-pixel warpAffine."""
+    """Apply zoom, bounce_zoom, pan, rotation, camera shake, and beat-pulse zoom."""
     h, w = frame_bgr.shape[:2]
     p = ease_progress(progress, anim.easing)
 
-    scale = anim.startScale + (anim.endScale - anim.startScale) * p
+    if anim.type == "bounce_zoom":
+        # Snappy punch-in early then smooth settle.
+        peak = max(anim.startScale, anim.endScale, 1.20)
+        if progress < 0.25:
+            scale = 1.0 + (peak - 1.0) * math.sin((progress / 0.25) * math.pi * 0.5)
+        else:
+            tail = (progress - 0.25) / 0.75
+            scale = peak - (peak - max(1.0, anim.endScale)) * ease_progress(tail, "ease_out")
+    else:
+        scale = anim.startScale + (anim.endScale - anim.startScale) * p
+
     dx = anim.startX + (anim.endX - anim.startX) * p
     dy = anim.startY + (anim.endY - anim.startY) * p
     angle = anim.startRotation + (anim.endRotation - anim.startRotation) * p
 
-    # Multi-harmonic deterministic camera shake.
     if anim.shakeIntensity > 0.01:
         freq = max(4.0, anim.shakeFrequency)
         amp = anim.shakeIntensity * 0.025
@@ -96,7 +132,6 @@ def apply_animation(
         angle += sr * anim.shakeIntensity * 1.6
         scale = max(scale, 1.0 + anim.shakeIntensity * 0.09)
 
-    # Beat-synced micro-zoom pulse.
     if beat_pulse > 0.05 and beats:
         pulse = _beat_envelope(time_sec, beats) * beat_pulse
         scale += pulse * 0.06
@@ -122,25 +157,20 @@ def apply_animation(
 
 
 def apply_glitch_effect(frame_bgr: np.ndarray, intensity: float, time_sec: float) -> np.ndarray:
-    """Apply RGB channel split and subtle horizontal slice offset."""
     if intensity <= 0.05:
         return frame_bgr
     h, w = frame_bgr.shape[:2]
-    # Pulsing glitch activity so it feels authentic rather than constant blur.
     gate = abs(math.sin(time_sec * 19.0) * math.cos(time_sec * 7.3))
     if gate < 0.25:
         return frame_bgr
 
     shift = max(2, int(round(w * 0.018 * intensity * gate)))
     out = frame_bgr.copy()
-    # Shift red channel right, blue channel left.
     if shift < w:
         out[:, shift:, 2] = frame_bgr[:, :-shift, 2]
         out[:, :-shift, 0] = frame_bgr[:, shift:, 0]
 
-    # Shift a few thin horizontal bands.
-    n_bands = 3
-    for k in range(n_bands):
+    for k in range(3):
         band_y = int(((math.sin(time_sec * 31.0 + k * 2.1) * 0.5 + 0.5) * 0.85) * h)
         band_h = max(4, min(h - band_y, int(h * 0.03)))
         band_dx = int(round(math.cos(time_sec * 47.0 + k) * shift * 2.2))
@@ -174,25 +204,20 @@ def apply_effects(
 
     if needs_float:
         img = out.astype(np.float32) / 255.0
-
-        # Contrast around 0.5 + brightness offset + beat brightness pop.
         beat_boost = _beat_envelope(time_sec, beats) * effects.beatPulse * 0.08 if beats else 0.0
         if abs(cg.contrast - 1.0) > 0.02:
             img = (img - 0.5) * cg.contrast + 0.5
         if abs(cg.brightness) > 0.01 or beat_boost > 0.005:
             img = img + cg.brightness + beat_boost
 
-        # Warmth: boost R and slightly reduce B (or vice versa for cool).
         if abs(cg.warmth) > 0.02:
-            img[..., 2] += cg.warmth * 0.09  # R
-            img[..., 0] -= cg.warmth * 0.09  # B
+            img[..., 2] += cg.warmth * 0.09
+            img[..., 0] -= cg.warmth * 0.09
 
-        # Saturation adjustment in linear luma space (faster than BGR->HSV->BGR).
         if abs(cg.saturation - 1.0) > 0.02:
             luma = (0.114 * img[..., 0] + 0.587 * img[..., 1] + 0.299 * img[..., 2])[..., None]
             img = luma + (img - luma) * cg.saturation
 
-        # Vignette darkening.
         if cg.vignette > 0.05:
             h, w = img.shape[:2]
             mask = _vignette_mask(w, h)

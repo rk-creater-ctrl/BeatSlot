@@ -1,4 +1,4 @@
-"""Pydantic schemas describing extracted video templates and slot replacements."""
+"""Pydantic schemas describing extracted video templates, slot replacements, and editor overlays."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ AnimationType = Literal[
     "static",
     "zoom_in",
     "zoom_out",
+    "bounce_zoom",
     "pan_left",
     "pan_right",
     "pan_up",
@@ -33,6 +34,8 @@ TransitionType = Literal[
     "zoom_in",
     "glitch",
 ]
+
+QualityPreset = Literal["360p", "480p", "720p", "1080p"]
 
 
 class AnimationSpec(BaseModel):
@@ -86,12 +89,44 @@ class SlotSpec(BaseModel):
     endTime: float
     duration: float
     thumbnailUrl: str
+    fitMode: Literal["cover", "contain_blur"] = "cover"
+    speed: float = 1.0
+    flipX: bool = False
     animation: AnimationSpec = Field(default_factory=AnimationSpec)
     transitionIn: TransitionSpec = Field(default_factory=TransitionSpec)
     transitionOut: TransitionSpec = Field(default_factory=TransitionSpec)
     effects: EffectsSpec = Field(default_factory=EffectsSpec)
     detectedLabels: list[str] = Field(default_factory=list)
     replacement: Optional[SlotReplacement] = None
+
+
+class OverlaySpec(BaseModel):
+    id: str
+    kind: Literal["text", "image", "filter"] = "text"
+    startTime: float = 0.0
+    endTime: float = 3.0
+    x: float = 0.5
+    y: float = 0.5
+    opacity: float = 1.0
+    rotation: float = 0.0
+    animation: Literal["none", "fade", "pop", "slide_up"] = "fade"
+    # Text overlay properties
+    text: str = ""
+    fontSize: float = 0.05
+    color: str = "#ffffff"
+    bgColor: str = "#000000"
+    bgOpacity: float = 0.55
+    bold: bool = True
+    # Image/sticker overlay properties
+    imageUrl: Optional[str] = None
+    imageBlobUrl: Optional[str] = None
+    filename: Optional[str] = None
+    scale: float = 0.28
+    # Filter overlay properties
+    filterPreset: Literal[
+        "none", "grain", "warm_glow", "cool_tint", "vignette_frame", "cinematic_bars"
+    ] = "none"
+    intensity: float = 0.5
 
 
 class VideoMeta(BaseModel):
@@ -117,6 +152,7 @@ class VideoTemplate(BaseModel):
     createdAt: str
     meta: VideoMeta
     slots: list[SlotSpec] = Field(default_factory=list)
+    overlays: list[OverlaySpec] = Field(default_factory=list)
     summaryTags: list[str] = Field(default_factory=list)
 
 
@@ -124,6 +160,19 @@ class SlotOverridePatch(BaseModel):
     animation: Optional[AnimationSpec] = None
     transitionIn: Optional[TransitionSpec] = None
     effects: Optional[EffectsSpec] = None
+    fitMode: Optional[Literal["cover", "contain_blur"]] = None
+    speed: Optional[float] = None
+    flipX: Optional[bool] = None
+    trimStart: Optional[float] = None
+    duration: Optional[float] = None
+
+
+class TemplateOverlaysPatch(BaseModel):
+    overlays: list[OverlaySpec]
+
+
+class ReorderSlotsRequest(BaseModel):
+    slotIds: list[str]
 
 
 class AnalyzeBlobRequest(BaseModel):
@@ -152,5 +201,6 @@ class RegisterAudioBlobRequest(BaseModel):
 class RenderRequest(BaseModel):
     audioMode: Literal["reference", "custom", "mute"] = "reference"
     customAudioFilename: Optional[str] = None
+    quality: QualityPreset = "1080p"
     maxWidth: Optional[int] = None
     slotOverrides: dict[str, SlotOverridePatch] = Field(default_factory=dict)

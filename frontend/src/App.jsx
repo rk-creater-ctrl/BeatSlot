@@ -2,39 +2,52 @@ import { useEffect, useRef, useState } from "react";
 import { Images, X } from "lucide-react";
 import {
   analyzeVideo,
+  applySlotToAll,
   clearSlotMedia,
   createDemoProject,
   deleteProject,
+  deleteSlot,
+  duplicateSlot,
   getProject,
   listProjects,
   patchSlot,
+  reorderSlots,
+  saveOverlays,
+  splitSlot,
   startRender,
   uploadBulkSlotMedia,
   uploadCustomAudio,
+  uploadOverlayImage,
   uploadSlotMedia,
 } from "./api";
 import AnalysisProgress from "./components/AnalysisProgress";
+import EditorCanvasPlayer from "./components/EditorCanvasPlayer";
+import EditorTimeline from "./components/EditorTimeline";
 import ExportPanel from "./components/ExportPanel";
 import Header from "./components/Header";
-import LivePreviewModal from "./components/LivePreviewModal";
+import InspectorPanel from "./components/InspectorPanel";
 import SlotCard from "./components/SlotCard";
-import TemplateOverview from "./components/TemplateOverview";
 import UploadZone from "./components/UploadZone";
 
 export default function App() {
   const bulkInputRef = useRef(null);
+  const overlaySaveTimerRef = useRef(null);
 
   const [recentProjects, setRecentProjects] = useState([]);
   const [template, setTemplate] = useState(null);
   const [analysisJob, setAnalysisJob] = useState(null);
   const [renderJob, setRenderJob] = useState(null);
   const [exportedUrl, setExportedUrl] = useState(null);
-  const [highlightedSlot, setHighlightedSlot] = useState(null);
-  const [showPreview, setShowPreview] = useState(false);
+  const [exportedQuality, setExportedQuality] = useState("1080p");
+
+  const [currentTime, setCurrentTime] = useState(0);
+  const [selectedSlotId, setSelectedSlotId] = useState(null);
+  const [selectedOverlayId, setSelectedOverlayId] = useState(null);
+  const [inspectorTab, setInspectorTab] = useState("media");
 
   const [audioMode, setAudioMode] = useState("reference");
   const [customAudio, setCustomAudio] = useState(null);
-  const [resolutionWidth, setResolutionWidth] = useState(1080);
+  const [quality, setQuality] = useState("1080p");
   const [error, setError] = useState(null);
 
   const refreshRecent = async () => {
@@ -52,11 +65,26 @@ export default function App() {
 
   const openTemplate = (tpl) => {
     setTemplate(tpl);
+    setSelectedSlotId(tpl.slots?.[0]?.id || null);
+    setSelectedOverlayId(tpl.overlays?.[0]?.id || null);
+    setInspectorTab("media");
+    setCurrentTime(0);
     setAudioMode(tpl.meta.hasAudio ? "reference" : "mute");
     setCustomAudio(null);
     setExportedUrl(null);
     setRenderJob(null);
     setError(null);
+  };
+
+  const persistOverlaysDebounced = (projectId, nextOverlays) => {
+    if (overlaySaveTimerRef.current) clearTimeout(overlaySaveTimerRef.current);
+    overlaySaveTimerRef.current = setTimeout(async () => {
+      try {
+        await saveOverlays(projectId, nextOverlays);
+      } catch (err) {
+        setError(err.message);
+      }
+    }, 300);
   };
 
   const handleAnalyzeUpload = async (file, name) => {
@@ -110,12 +138,19 @@ export default function App() {
     }
   };
 
+  const applyTemplateUpdate = (updated) => {
+    setTemplate(updated);
+    setExportedUrl(null);
+    if (selectedSlotId && !updated.slots.some((s) => s.id === selectedSlotId)) {
+      setSelectedSlotId(updated.slots[0]?.id || null);
+    }
+  };
+
   const handleUploadSlotMedia = async (slotId, file) => {
     setError(null);
     try {
       const updated = await uploadSlotMedia(template.projectId, slotId, file);
-      setTemplate(updated);
-      setExportedUrl(null);
+      applyTemplateUpdate(updated);
     } catch (err) {
       setError(err.message);
     }
@@ -126,8 +161,7 @@ export default function App() {
     setError(null);
     try {
       const updated = await uploadBulkSlotMedia(template.projectId, Array.from(files));
-      setTemplate(updated);
-      setExportedUrl(null);
+      applyTemplateUpdate(updated);
     } catch (err) {
       setError(err.message);
     }
@@ -136,9 +170,7 @@ export default function App() {
   const handleClearSlot = async (slotId) => {
     setError(null);
     try {
-      const updated = await clearSlotMedia(template.projectId, slotId);
-      setTemplate(updated);
-      setExportedUrl(null);
+      applyTemplateUpdate(await clearSlotMedia(template.projectId, slotId));
     } catch (err) {
       setError(err.message);
     }
@@ -147,12 +179,181 @@ export default function App() {
   const handlePatchSlot = async (slotId, patch) => {
     setError(null);
     try {
-      const updated = await patchSlot(template.projectId, slotId, patch);
-      setTemplate(updated);
-      setExportedUrl(null);
+      applyTemplateUpdate(await patchSlot(template.projectId, slotId, patch));
     } catch (err) {
       setError(err.message);
     }
+  };
+
+  const handleApplyToAll = async (slotId) => {
+    setError(null);
+    try {
+      applyTemplateUpdate(await applySlotToAll(template.projectId, slotId));
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleSplitSlot = async (slotId) => {
+    setError(null);
+    try {
+      applyTemplateUpdate(await splitSlot(template.projectId, slotId));
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleDuplicateSlot = async (slotId) => {
+    setError(null);
+    try {
+      applyTemplateUpdate(await duplicateSlot(template.projectId, slotId));
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleDeleteSlot = async (slotId) => {
+    setError(null);
+    try {
+      applyTemplateUpdate(await deleteSlot(template.projectId, slotId));
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleMoveSlot = async (slotId, delta) => {
+    if (!template) return;
+    const ids = template.slots.map((s) => s.id);
+    const idx = ids.indexOf(slotId);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= ids.length) return;
+    [ids[idx], ids[target]] = [ids[target], ids[idx]];
+    setError(null);
+    try {
+      applyTemplateUpdate(await reorderSlots(template.projectId, ids));
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleAddTextOverlay = async () => {
+    if (!template) return;
+    const id = `ov_${Date.now().toString(36)}`;
+    const st = Math.max(0, Math.min(template.meta.duration - 0.4, currentTime));
+    const et = Math.min(template.meta.duration, st + 2.0);
+    const newOv = {
+      id,
+      kind: "text",
+      startTime: Number(st.toFixed(2)),
+      endTime: Number(et.toFixed(2)),
+      x: 0.5,
+      y: 0.78,
+      opacity: 1.0,
+      rotation: 0.0,
+      animation: "pop",
+      text: "Your Caption",
+      fontSize: 0.052,
+      color: "#ffffff",
+      bgColor: "#000000",
+      bgOpacity: 0.6,
+      bold: true,
+      scale: 0.28,
+      filterPreset: "none",
+      intensity: 0.5,
+    };
+    const next = [...(template.overlays || []), newOv];
+    setTemplate({ ...template, overlays: next });
+    setSelectedOverlayId(id);
+    setInspectorTab("overlays");
+    setExportedUrl(null);
+    await saveOverlays(template.projectId, next);
+  };
+
+  const handleAddImageOverlay = async (file) => {
+    if (!template) return;
+    const uploaded = await uploadOverlayImage(template.projectId, file);
+    const id = `ov_${Date.now().toString(36)}`;
+    const st = Math.max(0, Math.min(template.meta.duration - 0.4, currentTime));
+    const et = Math.min(template.meta.duration, st + 2.5);
+    const newOv = {
+      id,
+      kind: "image",
+      startTime: Number(st.toFixed(2)),
+      endTime: Number(et.toFixed(2)),
+      x: 0.5,
+      y: 0.25,
+      opacity: 1.0,
+      rotation: 0.0,
+      animation: "fade",
+      text: "",
+      fontSize: 0.05,
+      color: "#ffffff",
+      bgColor: "#000000",
+      bgOpacity: 0.0,
+      bold: true,
+      imageUrl: uploaded.url,
+      imageBlobUrl: uploaded.blobUrl || null,
+      filename: uploaded.filename,
+      scale: 0.3,
+      filterPreset: "none",
+      intensity: 0.5,
+    };
+    const next = [...(template.overlays || []), newOv];
+    setTemplate({ ...template, overlays: next });
+    setSelectedOverlayId(id);
+    setInspectorTab("overlays");
+    setExportedUrl(null);
+    await saveOverlays(template.projectId, next);
+  };
+
+  const handleAddFilterOverlay = async () => {
+    if (!template) return;
+    const id = `ov_${Date.now().toString(36)}`;
+    const newOv = {
+      id,
+      kind: "filter",
+      startTime: 0.0,
+      endTime: template.meta.duration,
+      x: 0.5,
+      y: 0.5,
+      opacity: 1.0,
+      rotation: 0.0,
+      animation: "none",
+      text: "",
+      fontSize: 0.05,
+      color: "#ffffff",
+      bgColor: "#000000",
+      bgOpacity: 0.0,
+      bold: true,
+      scale: 0.28,
+      filterPreset: "warm_glow",
+      intensity: 0.5,
+    };
+    const next = [...(template.overlays || []), newOv];
+    setTemplate({ ...template, overlays: next });
+    setSelectedOverlayId(id);
+    setInspectorTab("overlays");
+    setExportedUrl(null);
+    await saveOverlays(template.projectId, next);
+  };
+
+  const handleUpdateOverlay = (ovId, patch) => {
+    if (!template) return;
+    const next = (template.overlays || []).map((o) =>
+      o.id === ovId ? { ...o, ...patch } : o
+    );
+    setTemplate({ ...template, overlays: next });
+    setExportedUrl(null);
+    persistOverlaysDebounced(template.projectId, next);
+  };
+
+  const handleDeleteOverlay = async (ovId) => {
+    if (!template) return;
+    const next = (template.overlays || []).filter((o) => o.id !== ovId);
+    setTemplate({ ...template, overlays: next });
+    if (selectedOverlayId === ovId) setSelectedOverlayId(next[0]?.id || null);
+    setExportedUrl(null);
+    await saveOverlays(template.projectId, next);
   };
 
   const handleCustomAudio = async (file) => {
@@ -171,31 +372,35 @@ export default function App() {
     if (!template) return;
     setError(null);
     setExportedUrl(null);
-    setRenderJob({ status: "running", progress: 2, message: "Starting MP4 export..." });
+    setRenderJob({ status: "running", progress: 2, message: `Starting ${quality} export...` });
     try {
+      // Flush any pending overlay edits immediately before render.
+      if (overlaySaveTimerRef.current) {
+        clearTimeout(overlaySaveTimerRef.current);
+        overlaySaveTimerRef.current = null;
+        await saveOverlays(template.projectId, template.overlays || []);
+      }
+
       const done = await startRender(
         template.projectId,
         {
           audioMode,
           customAudioFilename: customAudio?.filename || null,
-          maxWidth: resolutionWidth,
+          quality,
         },
         (evt) => setRenderJob(evt)
       );
       setRenderJob(null);
-      setExportedUrl(`${done.downloadUrl}?t=${Date.now()}`);
+      setExportedQuality(done.quality || quality);
+      setExportedUrl(`${done.downloadUrl}&t=${Date.now()}`);
     } catch (err) {
       setRenderJob(null);
       setError(err.message || "Export failed");
     }
   };
 
-  const handleSelectSlotFromTimeline = (slotId) => {
-    setHighlightedSlot(slotId);
-    const el = document.getElementById(`slot-card-${slotId}`);
-    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
-    setTimeout(() => setHighlightedSlot(null), 1600);
-  };
+  const selectedSlot =
+    template?.slots?.find((s) => s.id === selectedSlotId) || template?.slots?.[0] || null;
 
   return (
     <div className="app-shell">
@@ -235,19 +440,67 @@ export default function App() {
 
       {!analysisJob && template && (
         <>
-          <TemplateOverview
-            template={template}
-            onSelectSlot={handleSelectSlotFromTimeline}
-          />
+          <div className="editor-layout">
+            <div className="card">
+              <EditorCanvasPlayer
+                template={template}
+                audioMode={audioMode}
+                currentTime={currentTime}
+                onTimeChange={setCurrentTime}
+                selectedOverlayId={inspectorTab === "overlays" ? selectedOverlayId : null}
+                onUpdateOverlayPosition={(ovId, x, y) =>
+                  handleUpdateOverlay(ovId, { x: Number(x.toFixed(3)), y: Number(y.toFixed(3)) })
+                }
+              />
+
+              <EditorTimeline
+                template={template}
+                currentTime={currentTime}
+                selectedSlotId={selectedSlot?.id}
+                selectedOverlayId={selectedOverlayId}
+                onSelectSlot={(id) => {
+                  setSelectedSlotId(id);
+                  if (inspectorTab === "overlays") setInspectorTab("media");
+                }}
+                onSelectOverlay={(id) => {
+                  setSelectedOverlayId(id);
+                  setInspectorTab("overlays");
+                }}
+                onSeek={(t) => setCurrentTime(t)}
+              />
+            </div>
+
+            <InspectorPanel
+              template={template}
+              selectedSlot={selectedSlot}
+              selectedOverlayId={selectedOverlayId}
+              activeTab={inspectorTab}
+              onChangeTab={setInspectorTab}
+              onUploadSlotMedia={handleUploadSlotMedia}
+              onClearSlotMedia={handleClearSlot}
+              onPatchSlot={handlePatchSlot}
+              onApplySlotToAll={handleApplyToAll}
+              onSplitSlot={handleSplitSlot}
+              onDuplicateSlot={handleDuplicateSlot}
+              onDeleteSlot={handleDeleteSlot}
+              onMoveSlot={handleMoveSlot}
+              onSelectOverlay={setSelectedOverlayId}
+              onAddTextOverlay={handleAddTextOverlay}
+              onAddImageOverlay={handleAddImageOverlay}
+              onAddFilterOverlay={handleAddFilterOverlay}
+              onUpdateOverlay={handleUpdateOverlay}
+              onDeleteOverlay={handleDeleteOverlay}
+            />
+          </div>
 
           <div className="slots-header">
             <div>
-              <h2 style={{ margin: 0, fontSize: "1.15rem" }}>
-                Media Slots ({template.slots.length})
+              <h2 style={{ margin: 0, fontSize: "1.12rem" }}>
+                Quick Media Slot Replacer ({template.slots.length} Slots)
               </h2>
-              <div style={{ color: "var(--text-muted)", fontSize: "0.84rem" }}>
-                Drop your own photos or videos into any slot — animations, effects &amp;
-                transitions are preserved automatically.
+              <div style={{ color: "var(--text-muted)", fontSize: "0.82rem" }}>
+                Drop photos/videos into individual slots or click any slot to edit animations,
+                transitions, color, and speed above.
               </div>
             </div>
 
@@ -263,10 +516,7 @@ export default function App() {
                   e.target.value = "";
                 }}
               />
-              <button
-                className="btn"
-                onClick={() => bulkInputRef.current?.click()}
-              >
+              <button className="btn" onClick={() => bulkInputRef.current?.click()}>
                 <Images size={16} /> Bulk Fill All Slots
               </button>
             </div>
@@ -277,10 +527,14 @@ export default function App() {
               <SlotCard
                 key={slot.id}
                 slot={slot}
-                highlighted={highlightedSlot === slot.id}
+                selected={selectedSlot?.id === slot.id}
+                onSelect={(id, openMotionTab) => {
+                  setSelectedSlotId(id);
+                  setCurrentTime(slot.startTime);
+                  if (openMotionTab) setInspectorTab("animation");
+                }}
                 onUploadMedia={handleUploadSlotMedia}
                 onClearMedia={handleClearSlot}
-                onPatchSlot={handlePatchSlot}
               />
             ))}
           </div>
@@ -291,21 +545,13 @@ export default function App() {
             onChangeAudioMode={setAudioMode}
             customAudioName={customAudio?.label}
             onUploadCustomAudio={handleCustomAudio}
-            resolutionWidth={resolutionWidth}
-            onChangeResolutionWidth={setResolutionWidth}
-            onOpenPreview={() => setShowPreview(true)}
+            quality={quality}
+            onChangeQuality={setQuality}
             onExportMp4={handleExportMp4}
             renderJob={renderJob}
             exportedUrl={exportedUrl}
+            exportedQuality={exportedQuality}
           />
-
-          {showPreview && (
-            <LivePreviewModal
-              template={template}
-              audioMode={audioMode}
-              onClose={() => setShowPreview(false)}
-            />
-          )}
         </>
       )}
     </div>
