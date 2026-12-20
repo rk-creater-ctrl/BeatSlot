@@ -192,6 +192,19 @@ def test_api_editor_overlays_song_and_quality_export(temp_project_dir: Path):
         assert fx_res.status_code == 200
         assert fx_res.json()["effectClips"][0]["animation"]["type"] == "bounce_zoom"
 
+        # 2b. Atomic state sync (Undo/Redo snapshot)
+        current_tpl = fx_res.json()
+        sync_res = client.put(
+            f"/api/projects/{project_id}/state",
+            json={
+                "slots": current_tpl["slots"],
+                "effectClips": fx_list,
+                "overlays": current_tpl.get("overlays", []),
+            },
+        )
+        assert sync_res.status_code == 200
+        assert sync_res.json()["effectClips"][0]["animation"]["type"] == "bounce_zoom"
+
         # Clearing a slot does NOT clear Track 2 effectClips
         slot0_id = bulk_res.json()["slots"][0]["id"]
         clr_res = client.delete(f"/api/projects/{project_id}/slots/{slot0_id}/media")

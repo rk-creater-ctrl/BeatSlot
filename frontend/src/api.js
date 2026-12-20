@@ -361,6 +361,16 @@ export async function saveEffectClips(projectId, effectClips) {
   );
 }
 
+export async function syncTemplateState(projectId, { slots, effectClips, overlays }) {
+  return handleJson(
+    await fetch(apiUrl(`/api/projects/${projectId}/state`), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slots, effectClips, overlays }),
+    })
+  );
+}
+
 export async function uploadOverlayImage(projectId, file) {
   const caps = await getCapabilities();
   if (caps.blobEnabled) {

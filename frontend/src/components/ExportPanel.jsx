@@ -26,135 +26,122 @@ export default function ExportPanel({
   renderJob,
   exportedUrl,
   exportedQuality,
+  onCloseExported,
 }) {
   const audioInputRef = useRef(null);
   const rendering = renderJob && (renderJob.status === "queued" || renderJob.status === "running");
 
   return (
     <>
-      <div className="export-bar">
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <div className="quality-group" title="Select export video quality">
-            {QUALITIES.map((q) => (
-              <button
-                key={q}
-                className={`quality-btn ${quality === q ? "active" : ""}`}
-                onClick={() => onChangeQuality(q)}
-              >
-                {q}
-              </button>
-            ))}
-          </div>
-          <span style={{ fontSize: "0.74rem", color: "var(--text-muted)" }}>
-            {qualityDimensionsLabel(template.meta, quality)}
-          </span>
-
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <Music size={14} style={{ color: "var(--text-muted)" }} />
-            <select
-              className="input"
-              style={{ width: "auto", padding: "5px 9px", fontSize: "0.78rem" }}
-              value={audioMode}
-              onChange={(e) => {
-                const val = e.target.value;
-                if (val === "custom" && !customAudioName) {
-                  audioInputRef.current?.click();
-                } else {
-                  onChangeAudioMode(val);
-                }
-              }}
+      <div className="cc-header-export">
+        <div className="quality-group" title="Export video quality">
+          {QUALITIES.map((q) => (
+            <button
+              key={q}
+              className={`quality-btn ${quality === q ? "active" : ""}`}
+              onClick={() => onChangeQuality(q)}
             >
-              <option value="reference" disabled={!template.meta.hasAudio}>
-                {template.meta.hasAudio ? "Keep Original Song" : "No Original Song"}
-              </option>
-              <option value="custom">
-                {customAudioName ? `Custom: ${customAudioName}` : "Upload Custom Audio..."}
-              </option>
-              <option value="mute">Mute Audio</option>
-            </select>
-            <input
-              ref={audioInputRef}
-              type="file"
-              accept="audio/*,.mp3,.wav,.m4a,.aac"
-              style={{ display: "none" }}
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) onUploadCustomAudio(f);
-                e.target.value = "";
-              }}
-            />
-          </div>
-
-          {template.meta.hasAudio && (
-            <a
-              className="btn btn-sm"
-              href={getSongDownloadUrl(template.projectId, "mp3")}
-              download
-              title="Download extracted audio song as MP3"
-            >
-              <Music size={13} /> Download Song (MP3)
-            </a>
-          )}
+              {q}
+            </button>
+          ))}
         </div>
+        <span style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
+          {qualityDimensionsLabel(template.meta, quality)}
+        </span>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          {rendering ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 210 }}>
-              <Loader2
-                size={16}
-                style={{ animation: "spin 1s linear infinite", color: "var(--accent)" }}
-              />
-              <div style={{ flex: 1 }}>
-                <div style={{ fontSize: "0.74rem", marginBottom: 3 }}>
-                  {renderJob.message || `Rendering ${quality}...`} ({renderJob.progress}%)
-                </div>
-                <div className="progress-wrap" style={{ height: 5 }}>
-                  <div className="progress-fill" style={{ width: `${renderJob.progress}%` }} />
-                </div>
+        <input
+          ref={audioInputRef}
+          type="file"
+          accept="audio/*,.mp3,.wav,.m4a,.aac"
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) onUploadCustomAudio(f);
+            e.target.value = "";
+          }}
+        />
+
+        {template.meta.hasAudio && (
+          <a
+            className="btn btn-sm"
+            href={getSongDownloadUrl(template.projectId, "mp3")}
+            download
+            title="Download extracted audio song as MP3"
+          >
+            <Music size={13} /> Song MP3
+          </a>
+        )}
+
+        {rendering ? (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 185 }}>
+            <Loader2
+              size={15}
+              style={{ animation: "spin 1s linear infinite", color: "var(--accent)" }}
+            />
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: "0.72rem", marginBottom: 2 }}>
+                {renderJob.progress}% • {renderJob.message || quality}
+              </div>
+              <div className="progress-wrap" style={{ height: 4 }}>
+                <div className="progress-fill" style={{ width: `${renderJob.progress}%` }} />
               </div>
             </div>
-          ) : (
-            <button className="btn btn-primary btn-sm" onClick={onExportMp4}>
-              <Film size={14} /> Export {quality} MP4
-            </button>
-          )}
+          </div>
+        ) : (
+          <button className="btn btn-primary btn-sm" onClick={onExportMp4}>
+            <Film size={13} /> Export {quality}
+          </button>
+        )}
 
-          {exportedUrl && !rendering && (
-            <a className="btn btn-success btn-sm" href={apiUrl(exportedUrl)} download>
-              <Download size={14} /> Download {exportedQuality || quality} MP4
-            </a>
-          )}
-        </div>
+        {exportedUrl && !rendering && (
+          <a className="btn btn-success btn-sm" href={apiUrl(exportedUrl)} download>
+            <Download size={13} /> Download {exportedQuality || quality}
+          </a>
+        )}
       </div>
 
       {exportedUrl && !rendering && (
-        <div className="card" style={{ marginBottom: 14 }}>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 12,
-              marginBottom: 10,
-              flexWrap: "wrap",
-            }}
-          >
-            <div>
-              <h3 style={{ margin: 0, fontSize: "1rem" }}>
-                Exported {exportedQuality || quality} Video Ready
-              </h3>
-              <div style={{ color: "var(--text-muted)", fontSize: "0.8rem" }}>
-                Rendered with independent animations, overlays, transitions &amp; synced audio
+        <div className="modal-backdrop" onClick={onCloseExported}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                marginBottom: 12,
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0, fontSize: "1.05rem" }}>
+                  Exported {exportedQuality || quality} MP4 Ready
+                </h3>
+                <div style={{ color: "var(--text-muted)", fontSize: "0.8rem" }}>
+                  {qualityDimensionsLabel(template.meta, exportedQuality || quality)} • All animations,
+                  overlays &amp; audio baked in
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                {template.meta.hasAudio && (
+                  <a
+                    className="btn btn-sm"
+                    href={getSongDownloadUrl(template.projectId, "mp3")}
+                    download
+                  >
+                    <Music size={13} /> Song MP3
+                  </a>
+                )}
+                <a className="btn btn-success btn-sm" href={apiUrl(exportedUrl)} download>
+                  <Download size={14} /> Download MP4
+                </a>
+                <button className="btn btn-sm" onClick={onCloseExported}>
+                  Close
+                </button>
               </div>
             </div>
-            <div style={{ display: "flex", gap: 8 }}>
-              <a className="btn btn-success btn-sm" href={apiUrl(exportedUrl)} download>
-                <Download size={14} /> Download {exportedQuality || quality} MP4
-              </a>
+            <div className="ref-video-box" style={{ maxHeight: 420 }}>
+              <video src={apiUrl(exportedUrl)} controls playsInline autoPlay />
             </div>
-          </div>
-          <div className="ref-video-box" style={{ maxHeight: 340 }}>
-            <video src={apiUrl(exportedUrl)} controls playsInline />
           </div>
         </div>
       )}

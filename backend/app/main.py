@@ -41,6 +41,7 @@ from .models import (
     SplitAtRequest,
     TemplateEffectClipsPatch,
     TemplateOverlaysPatch,
+    TemplateStatePatch,
     VideoTemplate,
 )
 from .renderer import render_template_to_mp4
@@ -639,6 +640,18 @@ def reorder_slots(project_id: str, req: ReorderSlotsRequest) -> VideoTemplate:
     reordered = [by_id[sid] for sid in req.slotIds if sid in by_id]
     remaining = [s for s in template.slots if s.id not in set(req.slotIds)]
     template.slots = reordered + remaining
+    _reflow_slots(template)
+    save_template(template)
+    return template
+
+
+@app.put("/api/projects/{project_id}/state", response_model=VideoTemplate)
+def sync_template_state(project_id: str, req: TemplateStatePatch) -> VideoTemplate:
+    """Atomically restore/sync slots, effectClips, and overlays (used by Undo/Redo)."""
+    template = load_template(project_id)
+    template.slots = req.slots
+    template.effectClips = req.effectClips
+    template.overlays = req.overlays
     _reflow_slots(template)
     save_template(template)
     return template

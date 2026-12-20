@@ -1,6 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import { Pencil, Pause, Play, RotateCcw, SplitSquareHorizontal } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Pause,
+  Pencil,
+  Play,
+  RotateCcw,
+  SplitSquareHorizontal,
+} from "lucide-react";
 import { apiUrl } from "../api";
+
+function formatTimecode(sec) {
+  const s = Math.max(0, sec || 0);
+  const mins = Math.floor(s / 60);
+  const rem = (s % 60).toFixed(2).padStart(5, "0");
+  return `${String(mins).padStart(2, "0")}:${rem}`;
+}
 
 function easeProgress(t, mode) {
   const c = Math.max(0, Math.min(1, t));
@@ -47,7 +62,6 @@ function evaluateTransformAndEffects(slot, effectClips, globalT, beats) {
     (fx) => globalT >= fx.startTime && globalT <= fx.endTime
   );
 
-  // If independent Track 2 effectClips exist, evaluate them; otherwise fall back to slot animation/effects.
   const layers =
     activeFx.length > 0
       ? activeFx.map((fx) => ({
@@ -197,7 +211,7 @@ function drawSlotOnCanvas(ctx, media, slot, effectClips, globalT, beats, w, h) {
   }
 }
 
-function drawOverlaysOnCanvas(ctx, overlays, overlayImgs, timeSec, w, h, selectedOverlayId) {
+function drawOverlaysOnCanvas(ctx, overlays, overlayImgs, timeSec, w, h, selectedOverlayId, snapGuides) {
   const hitBoxes = [];
   for (const ov of overlays || []) {
     if (timeSec < ov.startTime || timeSec > ov.endTime) continue;
@@ -305,7 +319,7 @@ function drawOverlaysOnCanvas(ctx, overlays, overlayImgs, timeSec, w, h, selecte
       });
 
       if (ov.id === selectedOverlayId) {
-        ctx.strokeStyle = "#818cf8";
+        ctx.strokeStyle = "#38bdf8";
         ctx.lineWidth = 2;
         ctx.setLineDash([5, 4]);
         ctx.strokeRect(-boxW * 0.5 - 4, -boxH * 0.5 - 4, boxW + 8, boxH + 8);
@@ -325,7 +339,7 @@ function drawOverlaysOnCanvas(ctx, overlays, overlayImgs, timeSec, w, h, selecte
         });
         ctx.drawImage(img, -targetImgW * 0.5, -targetImgH * 0.5, targetImgW, targetImgH);
         if (ov.id === selectedOverlayId) {
-          ctx.strokeStyle = "#818cf8";
+          ctx.strokeStyle = "#38bdf8";
           ctx.lineWidth = 2;
           ctx.setLineDash([5, 4]);
           ctx.strokeRect(-targetImgW * 0.5 - 4, -targetImgH * 0.5 - 4, targetImgW + 8, targetImgH + 8);
@@ -335,6 +349,31 @@ function drawOverlaysOnCanvas(ctx, overlays, overlayImgs, timeSec, w, h, selecte
 
     ctx.restore();
   }
+
+  // Draw CapCut center snap alignment guides when dragging near center
+  if (snapGuides?.x) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(w * 0.5, 0);
+    ctx.lineTo(w * 0.5, h);
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (snapGuides?.y) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.5);
+    ctx.lineTo(w, h * 0.5);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   return hitBoxes;
 }
 
@@ -342,6 +381,8 @@ export default function EditorCanvasPlayer({
   template,
   audioMode,
   currentTime,
+  playing,
+  onSetPlaying,
   onTimeChange,
   selectedOverlayId,
   onSelectOverlay,
@@ -355,10 +396,10 @@ export default function EditorCanvasPlayer({
   const overlayImgMapRef = useRef({});
   const overlayBoxesRef = useRef([]);
   const dragOverlayRef = useRef(null);
+  const snapGuidesRef = useRef({ x: false, y: false });
   const timeRef = useRef(currentTime);
   timeRef.current = currentTime;
 
-  const [playing, setPlaying] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
   const [inlineEditingId, setInlineEditingId] = useState(null);
   const [, setRedrawTick] = useState(0);
@@ -529,7 +570,6 @@ export default function EditorCanvasPlayer({
             (slot.sourceStartTime ?? slot.startTime) + localT * (slot.speed || 1);
           if (srcVid && srcVid.readyState >= 2) {
             srcVid.playbackRate = Math.max(0.25, Math.min(3, slot.speed || 1));
-            // Only issue seek when not already seeking to prevent frozen frames while scrubbing!
             if (!srcVid.seeking && Math.abs(srcVid.currentTime - desiredSrcTime) > (playing ? 0.30 : 0.08)) {
               srcVid.currentTime = Math.min(srcVid.duration || desiredSrcTime, desiredSrcTime);
             }
@@ -565,7 +605,8 @@ export default function EditorCanvasPlayer({
           t,
           cw,
           ch,
-          selectedOverlayId
+          selectedOverlayId,
+          snapGuidesRef.current
         );
       }
 
@@ -591,6 +632,19 @@ export default function EditorCanvasPlayer({
     return null;
   };
 
+  const applySnappedOverlayDrag = (ovId, e) => {
+    if (!canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    let nx = Math.max(0.05, Math.min(0.95, (e.clientX - rect.left) / rect.width));
+    let ny = Math.max(0.05, Math.min(0.95, (e.clientY - rect.top) / rect.height));
+    const snapX = Math.abs(nx - 0.5) < 0.025;
+    const snapY = Math.abs(ny - 0.5) < 0.025;
+    if (snapX) nx = 0.5;
+    if (snapY) ny = 0.5;
+    snapGuidesRef.current = { x: snapX, y: snapY };
+    onUpdateOverlayPosition?.(ovId, nx, ny);
+  };
+
   const handleCanvasPointerDown = (e) => {
     if (!canvasRef.current) return;
     const hit = hitTestOverlay(e);
@@ -603,28 +657,23 @@ export default function EditorCanvasPlayer({
     const ov = (overlays || []).find((o) => o.id === selectedOverlayId);
     if (!ov || ov.kind === "filter") return;
     dragOverlayRef.current = selectedOverlayId;
-    const rect = canvasRef.current.getBoundingClientRect();
-    const nx = Math.max(0.05, Math.min(0.95, (e.clientX - rect.left) / rect.width));
-    const ny = Math.max(0.05, Math.min(0.95, (e.clientY - rect.top) / rect.height));
-    onUpdateOverlayPosition?.(selectedOverlayId, nx, ny);
+    applySnappedOverlayDrag(selectedOverlayId, e);
   };
 
   const handleCanvasPointerMove = (e) => {
-    if (!dragOverlayRef.current || !canvasRef.current) return;
-    const rect = canvasRef.current.getBoundingClientRect();
-    const nx = Math.max(0.05, Math.min(0.95, (e.clientX - rect.left) / rect.width));
-    const ny = Math.max(0.05, Math.min(0.95, (e.clientY - rect.top) / rect.height));
-    onUpdateOverlayPosition?.(dragOverlayRef.current, nx, ny);
+    if (!dragOverlayRef.current) return;
+    applySnappedOverlayDrag(dragOverlayRef.current, e);
   };
 
   const handleCanvasPointerUp = () => {
     dragOverlayRef.current = null;
+    snapGuidesRef.current = { x: false, y: false };
   };
 
   const handleCanvasDoubleClick = (e) => {
     const hit = hitTestOverlay(e);
     if (hit && hit.kind === "text") {
-      setPlaying(false);
+      onSetPlaying(false);
       onSelectOverlay?.(hit.id);
       setInlineEditingId(hit.id);
     }
@@ -645,34 +694,23 @@ export default function EditorCanvasPlayer({
     : null;
 
   return (
-    <div>
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          marginBottom: 8,
-          gap: 8,
-          flexWrap: "wrap",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <strong style={{ fontSize: "1rem" }}>{template.name}</strong>
-          <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
-            {meta.width}×{meta.height} ({meta.aspectRatio}) • {meta.fps} FPS • {meta.duration.toFixed(2)}s
-            {meta.bpm > 0 ? ` • ${Math.round(meta.bpm)} BPM` : ""}
+    <div className="cc-monitor-col">
+      <div className="cc-monitor-top">
+        <span style={{ fontWeight: 600, fontSize: "0.84rem" }}>
+          {template.name}{" "}
+          <span style={{ color: "var(--text-muted)", fontWeight: 400, fontSize: "0.74rem" }}>
+            ({meta.width}×{meta.height} • {meta.fps}fps)
           </span>
-        </div>
-
+        </span>
         <button
           className={`btn btn-sm ${showOriginal ? "btn-active" : ""}`}
           onClick={() => {
-            setPlaying(false);
+            onSetPlaying(false);
             setShowOriginal((v) => !v);
           }}
         >
-          <SplitSquareHorizontal size={13} />
-          {showOriginal ? "Viewing Original" : "Compare Original"}
+          <SplitSquareHorizontal size={12} />
+          {showOriginal ? "Original" : "Compare"}
         </button>
       </div>
 
@@ -702,7 +740,7 @@ export default function EditorCanvasPlayer({
               onPointerUp={handleCanvasPointerUp}
               onPointerLeave={handleCanvasPointerUp}
               onDoubleClick={handleCanvasDoubleClick}
-              title="Click text/sticker to drag • Double-click text to edit directly"
+              title="Click text/sticker to drag • Double-click text to edit inline"
             />
 
             {activeSelectedTextOv && !inlineOv && (
@@ -710,7 +748,7 @@ export default function EditorCanvasPlayer({
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={() => {
-                  setPlaying(false);
+                  onSetPlaying(false);
                   setInlineEditingId(activeSelectedTextOv.id);
                 }}
                 style={{
@@ -718,12 +756,12 @@ export default function EditorCanvasPlayer({
                   left: `${(activeSelectedTextOv.x ?? 0.5) * 100}%`,
                   top: `${Math.max(8, (activeSelectedTextOv.y ?? 0.5) * 100 - 12)}%`,
                   transform: "translate(-50%, -100%)",
-                  padding: "3px 8px",
-                  fontSize: "0.7rem",
+                  padding: "2px 8px",
+                  fontSize: "0.68rem",
                   zIndex: 8,
                 }}
               >
-                <Pencil size={11} /> Edit Text
+                <Pencil size={10} /> Edit Text
               </button>
             )}
 
@@ -743,11 +781,11 @@ export default function EditorCanvasPlayer({
                   left: `${(inlineOv.x ?? 0.5) * 100}%`,
                   top: `${(inlineOv.y ?? 0.5) * 100}%`,
                   transform: "translate(-50%, -50%)",
-                  width: "82%",
+                  width: "84%",
                   textAlign: "center",
                   fontWeight: 700,
                   background: "rgba(10,12,20,0.94)",
-                  border: "2px solid var(--accent)",
+                  border: "2px solid #38bdf8",
                   zIndex: 12,
                 }}
               />
@@ -761,40 +799,47 @@ export default function EditorCanvasPlayer({
       )}
 
       {!showOriginal && (
-        <div className="player-controls">
-          <button
-            className="btn btn-primary btn-sm"
-            onClick={() => setPlaying((p) => !p)}
-          >
-            {playing ? <Pause size={14} /> : <Play size={14} />}
-            {playing ? "Pause" : "Play"}
-          </button>
-          <button
-            className="btn btn-sm"
-            onClick={() => {
-              onTimeChange(0);
-              if (audioRef.current) audioRef.current.currentTime = 0;
-              setPlaying(true);
-            }}
-            title="Restart from 0s"
-          >
-            <RotateCcw size={14} />
-          </button>
-          <input
-            type="range"
-            min={0}
-            max={meta.duration}
-            step={0.02}
-            value={Math.min(meta.duration, currentTime)}
-            onChange={(e) => {
-              const v = parseFloat(e.target.value);
-              onTimeChange(v);
-              if (audioRef.current) audioRef.current.currentTime = v;
-            }}
-            style={{ flex: 1 }}
-          />
-          <span style={{ fontSize: "0.78rem", color: "var(--text-muted)", minWidth: 86, textAlign: "right" }}>
-            {currentTime.toFixed(2)}s / {meta.duration.toFixed(2)}s
+        <div className="cc-transport">
+          <span className="cc-timecode">
+            {formatTimecode(currentTime)} <span style={{ color: "var(--text-muted)" }}>/ {formatTimecode(meta.duration)}</span>
+          </span>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <button
+              className="btn btn-sm btn-ghost"
+              onClick={() => {
+                onTimeChange(0);
+                if (audioRef.current) audioRef.current.currentTime = 0;
+              }}
+              title="Restart (00:00)"
+            >
+              <RotateCcw size={13} />
+            </button>
+            <button
+              className="btn btn-sm btn-ghost"
+              onClick={() => onTimeChange(Math.max(0, currentTime - 0.1))}
+              title="Step back 0.1s (Left Arrow)"
+            >
+              <ChevronLeft size={14} />
+            </button>
+            <button
+              className="btn btn-primary btn-sm"
+              onClick={() => onSetPlaying(!playing)}
+              title="Play / Pause (Space)"
+            >
+              {playing ? <Pause size={14} /> : <Play size={14} />}
+            </button>
+            <button
+              className="btn btn-sm btn-ghost"
+              onClick={() => onTimeChange(Math.min(meta.duration, currentTime + 0.1))}
+              title="Step forward 0.1s (Right Arrow)"
+            >
+              <ChevronRight size={14} />
+            </button>
+          </div>
+
+          <span style={{ fontSize: "0.7rem", color: "var(--text-muted)" }}>
+            Space: Play • ←/→: Step
           </span>
         </div>
       )}

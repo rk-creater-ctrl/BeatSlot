@@ -186,6 +186,12 @@ class TemplateEffectClipsPatch(BaseModel):
     effectClips: list[EffectClipSpec]
 
 
+class TemplateStatePatch(BaseModel):
+    slots: list[SlotSpec]
+    effectClips: list[EffectClipSpec]
+    overlays: list[OverlaySpec]
+
+
 class ReorderSlotsRequest(BaseModel):
     slotIds: list[str]
 
