@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { Loader2, X } from "lucide-react";
 import {
   addSlot,
   analyzeVideo,
@@ -9,6 +9,7 @@ import {
   deleteSlot,
   duplicateSlot,
   getProject,
+  isAbortError,
   listProjects,
   patchSlot,
   reorderSlots,
@@ -73,6 +74,9 @@ export default function App() {
   const insertClipInputRef = useRef(null);
   const overlaySaveTimerRef = useRef(null);
   const effectSaveTimerRef = useRef(null);
+  const analysisAbortRef = useRef(null);
+  const renderAbortRef = useRef(null);
+  const uploadAbortRef = useRef(null);
 
   const [recentProjects, setRecentProjects] = useState([]);
   const [template, setTemplate] = useState(null);
@@ -80,6 +84,7 @@ export default function App() {
   const [historyFuture, setHistoryFuture] = useState([]);
 
   const [analysisJob, setAnalysisJob] = useState(null);
+  const [uploadJob, setUploadJob] = useState(null);
   const [renderJob, setRenderJob] = useState(null);
   const [exportedUrl, setExportedUrl] = useState(null);
   const [exportedQuality, setExportedQuality] = useState("1080p");
@@ -203,35 +208,90 @@ export default function App() {
     }, 280);
   };
 
+  const runAbortableUpload = async (label, fn) => {
+    uploadAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    uploadAbortRef.current = ctrl;
+    setError(null);
+    setUploadJob({ label, progress: 5 });
+    try {
+      return await fn(ctrl.signal, (pct) => {
+        if (!ctrl.signal.aborted && typeof pct === "number") {
+          setUploadJob({ label, progress: Math.max(5, Math.min(99, Math.round(pct))) });
+        }
+      });
+    } catch (err) {
+      if (!isAbortError(err)) {
+        setError(err.message || "Upload failed");
+      }
+      return null;
+    } finally {
+      if (uploadAbortRef.current === ctrl) {
+        uploadAbortRef.current = null;
+        setUploadJob(null);
+      }
+    }
+  };
+
+  const handleCancelUpload = () => {
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+    setUploadJob(null);
+  };
+
+  const handleCancelAnalysis = () => {
+    analysisAbortRef.current?.abort();
+    analysisAbortRef.current = null;
+    setAnalysisJob(null);
+  };
+
   const handleAnalyzeUpload = async (file, name) => {
+    analysisAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    analysisAbortRef.current = ctrl;
     setError(null);
     setAnalysisJob({ status: "running", progress: 2, message: "Starting upload..." });
     try {
-      const done = await analyzeVideo(file, name, (evt) => setAnalysisJob(evt));
-      setAnalysisJob(null);
+      const done = await analyzeVideo(file, name, (evt) => setAnalysisJob(evt), ctrl.signal);
+      if (ctrl.signal.aborted) return;
       if (done.template) {
         openTemplate(done.template);
         refreshRecent();
       }
     } catch (err) {
-      setAnalysisJob(null);
-      setError(err.message || "Failed to analyze video");
+      if (!isAbortError(err)) {
+        setError(err.message || "Failed to analyze video");
+      }
+    } finally {
+      if (analysisAbortRef.current === ctrl) {
+        analysisAbortRef.current = null;
+        setAnalysisJob(null);
+      }
     }
   };
 
   const handleTryDemo = async () => {
+    analysisAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    analysisAbortRef.current = ctrl;
     setError(null);
     setAnalysisJob({ status: "running", progress: 2, message: "Preparing sample Reel..." });
     try {
-      const done = await createDemoProject((evt) => setAnalysisJob(evt));
-      setAnalysisJob(null);
+      const done = await createDemoProject((evt) => setAnalysisJob(evt), ctrl.signal);
+      if (ctrl.signal.aborted) return;
       if (done.template) {
         openTemplate(done.template);
         refreshRecent();
       }
     } catch (err) {
-      setAnalysisJob(null);
-      setError(err.message || "Failed to create sample demo");
+      if (!isAbortError(err)) {
+        setError(err.message || "Failed to create sample demo");
+      }
+    } finally {
+      if (analysisAbortRef.current === ctrl) {
+        analysisAbortRef.current = null;
+        setAnalysisJob(null);
+      }
     }
   };
 
@@ -254,22 +314,21 @@ export default function App() {
   };
 
   const handleUploadSlotMedia = async (slotId, file) => {
-    setError(null);
-    try {
-      applyTemplateUpdate(await uploadSlotMedia(template.projectId, slotId, file));
-    } catch (err) {
-      setError(err.message);
-    }
+    if (!template || !file) return;
+    const updated = await runAbortableUpload(`Uploading ${file.name}...`, (signal, onProgress) =>
+      uploadSlotMedia(template.projectId, slotId, file, 0, { signal, onProgress })
+    );
+    if (updated) applyTemplateUpdate(updated);
   };
 
   const handleBulkUpload = async (files) => {
     if (!files?.length || !template) return;
-    setError(null);
-    try {
-      applyTemplateUpdate(await uploadBulkSlotMedia(template.projectId, Array.from(files)));
-    } catch (err) {
-      setError(err.message);
-    }
+    const list = Array.from(files);
+    const updated = await runAbortableUpload(
+      `Uploading ${list.length} clip${list.length > 1 ? "s" : ""}...`,
+      (signal, onProgress) => uploadBulkSlotMedia(template.projectId, list, { signal, onProgress })
+    );
+    if (updated) applyTemplateUpdate(updated);
   };
 
   const handleClearSlot = async (slotId) => {
@@ -315,8 +374,7 @@ export default function App() {
 
   const handleInsertNewSceneWithFile = async (file) => {
     if (!template || !file) return;
-    setError(null);
-    try {
+    await runAbortableUpload(`Uploading ${file.name}...`, async (signal, onProgress) => {
       const activeAtPlayhead =
         template.slots.find((s) => currentTime >= s.startTime && currentTime < s.endTime) ||
         selectedSlot;
@@ -325,14 +383,30 @@ export default function App() {
         ? added.slots.findIndex((s) => s.id === activeAtPlayhead.id) + 1
         : added.slots.length - 1;
       const targetSlot = added.slots[Math.min(added.slots.length - 1, Math.max(0, afterIdx))];
-      const withMedia = await uploadSlotMedia(template.projectId, targetSlot.id, file);
-      applyTemplateUpdate(withMedia);
-      setSelectedSlotId(targetSlot.id);
-      setCurrentTime(targetSlot.startTime);
-      setInspectorTab("media");
-    } catch (err) {
-      setError(err.message);
-    }
+      if (signal.aborted) {
+        await deleteSlot(template.projectId, targetSlot.id).catch(() => {});
+        return;
+      }
+      try {
+        const withMedia = await uploadSlotMedia(template.projectId, targetSlot.id, file, 0, {
+          signal,
+          onProgress,
+        });
+        if (signal.aborted) {
+          await deleteSlot(template.projectId, targetSlot.id).catch(() => {});
+          return;
+        }
+        applyTemplateUpdate(withMedia);
+        setSelectedSlotId(targetSlot.id);
+        setCurrentTime(targetSlot.startTime);
+        setInspectorTab("media");
+      } catch (err) {
+        if (isAbortError(err)) {
+          await deleteSlot(template.projectId, targetSlot.id).catch(() => {});
+        }
+        throw err;
+      }
+    });
   };
 
   const handleDuplicateSlot = async (slotId) => {
@@ -527,7 +601,11 @@ export default function App() {
 
   const handleAddImageOverlay = async (file) => {
     if (!template || !file) return;
-    const uploaded = await uploadOverlayImage(template.projectId, file);
+    const uploaded = await runAbortableUpload(
+      `Uploading sticker ${file.name}...`,
+      (signal, onProgress) => uploadOverlayImage(template.projectId, file, { signal, onProgress })
+    );
+    if (!uploaded) return;
     const dur = template.meta.duration;
     const st = Number(Math.max(0, Math.min(Math.max(0, dur - 1.5), currentTime)).toFixed(2));
     const et = Number(Math.min(dur, st + Math.min(2.5, dur)).toFixed(2));
@@ -671,19 +749,28 @@ export default function App() {
   }, [template, handleUndo, handleRedo, handleSplitAtPlayhead, handleDeleteSelected]);
 
   const handleCustomAudio = async (file) => {
-    setError(null);
-    try {
-      const res = await uploadCustomAudio(template.projectId, file);
+    if (!template || !file) return;
+    const res = await runAbortableUpload(`Uploading audio ${file.name}...`, (signal, onProgress) =>
+      uploadCustomAudio(template.projectId, file, { signal, onProgress })
+    );
+    if (res) {
       setCustomAudio({ filename: res.filename, label: file.name });
       setAudioMode("custom");
       setExportedUrl(null);
-    } catch (err) {
-      setError(err.message);
     }
+  };
+
+  const handleCancelExport = () => {
+    renderAbortRef.current?.abort();
+    renderAbortRef.current = null;
+    setRenderJob(null);
   };
 
   const handleExportMp4 = async () => {
     if (!template) return;
+    renderAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    renderAbortRef.current = ctrl;
     setError(null);
     setExportedUrl(null);
     setRenderJob({ status: "running", progress: 2, message: `Starting ${quality} export...` });
@@ -698,6 +785,7 @@ export default function App() {
         effectSaveTimerRef.current = null;
         await saveEffectClips(template.projectId, template.effectClips || []);
       }
+      if (ctrl.signal.aborted) return;
 
       const done = await startRender(
         template.projectId,
@@ -706,14 +794,21 @@ export default function App() {
           customAudioFilename: customAudio?.filename || null,
           quality,
         },
-        (evt) => setRenderJob(evt)
+        (evt) => setRenderJob(evt),
+        ctrl.signal
       );
-      setRenderJob(null);
+      if (ctrl.signal.aborted) return;
       setExportedQuality(done.quality || quality);
       setExportedUrl(`${done.downloadUrl}&t=${Date.now()}`);
     } catch (err) {
-      setRenderJob(null);
-      setError(err.message || "Export failed");
+      if (!isAbortError(err)) {
+        setError(err.message || "Export failed");
+      }
+    } finally {
+      if (renderAbortRef.current === ctrl) {
+        renderAbortRef.current = null;
+        setRenderJob(null);
+      }
     }
   };
 
@@ -725,8 +820,12 @@ export default function App() {
       <Header
         hasProject={Boolean(template)}
         onReset={() => {
+          analysisAbortRef.current?.abort();
+          renderAbortRef.current?.abort();
+          uploadAbortRef.current?.abort();
           setTemplate(null);
           setAnalysisJob(null);
+          setUploadJob(null);
           setRenderJob(null);
           setExportedUrl(null);
           setPlaying(false);
@@ -744,6 +843,7 @@ export default function App() {
             quality={quality}
             onChangeQuality={setQuality}
             onExportMp4={handleExportMp4}
+            onCancelExport={handleCancelExport}
             renderJob={renderJob}
             exportedUrl={exportedUrl}
             exportedQuality={exportedQuality}
@@ -763,7 +863,40 @@ export default function App() {
 
       {analysisJob && (
         <div className="app-upload-wrap">
-          <AnalysisProgress job={analysisJob} />
+          <AnalysisProgress job={analysisJob} onCancel={handleCancelAnalysis} />
+        </div>
+      )}
+
+      {uploadJob && (
+        <div className="upload-toast" role="status" aria-live="polite">
+          <Loader2
+            size={16}
+            style={{ color: "var(--accent)", animation: "spin 1s linear infinite", flexShrink: 0 }}
+          />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div
+              style={{
+                fontSize: "0.74rem",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                marginBottom: 4,
+              }}
+            >
+              {uploadJob.label} ({uploadJob.progress}%)
+            </div>
+            <div className="progress-wrap" style={{ height: 4 }}>
+              <div className="progress-fill" style={{ width: `${uploadJob.progress}%` }} />
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-danger btn-sm"
+            onClick={handleCancelUpload}
+            title="Cancel active upload"
+          >
+            <X size={13} /> Cancel
+          </button>
         </div>
       )}
 

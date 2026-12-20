@@ -11,6 +11,13 @@ export function apiUrl(path) {
   return `${API_BASE}${normalized}`;
 }
 
+export function isAbortError(err) {
+  if (!err) return false;
+  if (err.name === "AbortError") return true;
+  const msg = String(err.message || err).toLowerCase();
+  return msg.includes("abort") || msg.includes("cancel");
+}
+
 async function handleJson(res) {
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
@@ -25,7 +32,7 @@ async function handleJson(res) {
   return res.json();
 }
 
-async function readNdjsonStream(res, onProgress) {
+async function readNdjsonStream(res, onProgress, signal) {
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
     try {
@@ -42,49 +49,74 @@ async function readNdjsonStream(res, onProgress) {
     throw new Error("Streaming response body is unavailable");
   }
 
+  const onAbort = () => {
+    try {
+      reader.cancel();
+    } catch {
+      // ignore
+    }
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+      throw new DOMException("Operation aborted", "AbortError");
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+
   const decoder = new TextDecoder();
   let buffer = "";
   let finalEvent = null;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        throw new DOMException("Operation aborted", "AbortError");
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
 
-    let nlIdx;
-    while ((nlIdx = buffer.indexOf("\n")) !== -1) {
-      const line = buffer.slice(0, nlIdx).trim();
-      buffer = buffer.slice(nlIdx + 1);
-      if (!line) continue;
+      let nlIdx;
+      while ((nlIdx = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, nlIdx).trim();
+        buffer = buffer.slice(nlIdx + 1);
+        if (!line) continue;
 
-      const evt = JSON.parse(line);
-      if (evt.heartbeat) continue;
+        const evt = JSON.parse(line);
+        if (evt.heartbeat) continue;
+        if (evt.status === "error") {
+          throw new Error(evt.error || evt.message || "Operation failed");
+        }
+        if (onProgress) onProgress(evt);
+        if (evt.status === "done") {
+          finalEvent = evt;
+        }
+      }
+    }
+
+    const tail = buffer.trim();
+    if (tail) {
+      const evt = JSON.parse(tail);
       if (evt.status === "error") {
         throw new Error(evt.error || evt.message || "Operation failed");
       }
-      if (onProgress) onProgress(evt);
-      if (evt.status === "done") {
-        finalEvent = evt;
+      if (!evt.heartbeat) {
+        if (onProgress) onProgress(evt);
+        if (evt.status === "done") finalEvent = evt;
       }
     }
-  }
 
-  const tail = buffer.trim();
-  if (tail) {
-    const evt = JSON.parse(tail);
-    if (evt.status === "error") {
-      throw new Error(evt.error || evt.message || "Operation failed");
+    if (signal?.aborted) {
+      throw new DOMException("Operation aborted", "AbortError");
     }
-    if (!evt.heartbeat) {
-      if (onProgress) onProgress(evt);
-      if (evt.status === "done") finalEvent = evt;
+    if (!finalEvent) {
+      throw new Error("Stream ended before completion");
     }
+    return finalEvent;
+  } finally {
+    if (signal) signal.removeEventListener("abort", onAbort);
   }
-
-  if (!finalEvent) {
-    throw new Error("Stream ended before completion");
-  }
-  return finalEvent;
 }
 
 export async function getCapabilities() {
@@ -119,13 +151,14 @@ export async function deleteProject(projectId) {
   );
 }
 
-async function uploadFileToBlob(file, prefix, access, onPct) {
+async function uploadFileToBlob(file, prefix, access, onPct, signal) {
   const safeName = (file.name || "media").replace(/[^a-zA-Z0-9._-]/g, "_");
   const pathname = `${prefix}/${Date.now()}_${safeName}`;
   return upload(pathname, file, {
     access,
     handleUploadUrl: apiUrl("/api/blob/upload"),
     multipart: file.size > 4 * 1024 * 1024,
+    abortSignal: signal,
     onUploadProgress: (evt) => {
       if (onPct && typeof evt?.percentage === "number") {
         onPct(evt.percentage);
@@ -134,7 +167,7 @@ async function uploadFileToBlob(file, prefix, access, onPct) {
   });
 }
 
-export async function analyzeVideo(file, name, onProgress) {
+export async function analyzeVideo(file, name, onProgress, signal) {
   const caps = await getCapabilities();
   if (caps.blobEnabled) {
     onProgress?.({
@@ -152,21 +185,27 @@ export async function analyzeVideo(file, name, onProgress) {
           progress: Math.max(2, Math.min(24, Math.round(pct * 0.24))),
           message: `Uploading video (${Math.round(pct)}%)...`,
         });
-      }
+      },
+      signal
     );
     const res = await fetch(apiUrl("/api/projects/analyze-blob"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal,
       body: JSON.stringify({
         blobUrl: uploaded.url,
         filename: file.name,
         name: name || undefined,
       }),
     });
-    return readNdjsonStream(res, (evt) => {
-      const scaled = evt.progress != null ? Math.max(25, evt.progress) : undefined;
-      onProgress?.({ ...evt, progress: scaled ?? evt.progress });
-    });
+    return readNdjsonStream(
+      res,
+      (evt) => {
+        const scaled = evt.progress != null ? Math.max(25, evt.progress) : undefined;
+        onProgress?.({ ...evt, progress: scaled ?? evt.progress });
+      },
+      signal
+    );
   }
 
   const fd = new FormData();
@@ -175,27 +214,31 @@ export async function analyzeVideo(file, name, onProgress) {
   const res = await fetch(apiUrl("/api/projects/analyze"), {
     method: "POST",
     body: fd,
+    signal,
   });
-  return readNdjsonStream(res, onProgress);
+  return readNdjsonStream(res, onProgress, signal);
 }
 
-export async function createDemoProject(onProgress) {
-  const res = await fetch(apiUrl("/api/projects/demo"), { method: "POST" });
-  return readNdjsonStream(res, onProgress);
+export async function createDemoProject(onProgress, signal) {
+  const res = await fetch(apiUrl("/api/projects/demo"), { method: "POST", signal });
+  return readNdjsonStream(res, onProgress, signal);
 }
 
-export async function uploadSlotMedia(projectId, slotId, file, trimStart = 0) {
+export async function uploadSlotMedia(projectId, slotId, file, trimStart = 0, { signal, onProgress } = {}) {
   const caps = await getCapabilities();
   if (caps.blobEnabled) {
     const uploaded = await uploadFileToBlob(
       file,
       `vtm/${projectId}/uploads`,
-      caps.blobAccess
+      caps.blobAccess,
+      onProgress,
+      signal
     );
     return handleJson(
       await fetch(apiUrl(`/api/projects/${projectId}/slots/register-blobs`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal,
         body: JSON.stringify({
           items: [
             {
@@ -214,23 +257,36 @@ export async function uploadSlotMedia(projectId, slotId, file, trimStart = 0) {
   const fd = new FormData();
   fd.append("file", file);
   fd.append("trimStart", String(trimStart));
+  onProgress?.(40);
   return handleJson(
     await fetch(apiUrl(`/api/projects/${projectId}/slots/${slotId}/media`), {
       method: "POST",
       body: fd,
+      signal,
     })
   );
 }
 
-export async function uploadBulkSlotMedia(projectId, files) {
+export async function uploadBulkSlotMedia(projectId, files, { signal, onProgress } = {}) {
   const caps = await getCapabilities();
   if (caps.blobEnabled) {
+    const perFilePct = new Array(files.length).fill(0);
+    const reportAll = () => {
+      if (!onProgress) return;
+      const sum = perFilePct.reduce((a, b) => a + b, 0);
+      onProgress(Math.round(sum / Math.max(1, files.length)));
+    };
     const uploaded = await Promise.all(
-      files.map(async (f) => {
+      files.map(async (f, i) => {
         const res = await uploadFileToBlob(
           f,
           `vtm/${projectId}/uploads`,
-          caps.blobAccess
+          caps.blobAccess,
+          (pct) => {
+            perFilePct[i] = pct;
+            reportAll();
+          },
+          signal
         );
         return {
           blobUrl: res.url,
@@ -244,6 +300,7 @@ export async function uploadBulkSlotMedia(projectId, files) {
       await fetch(apiUrl(`/api/projects/${projectId}/slots/register-blobs`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal,
         body: JSON.stringify({ items: uploaded }),
       })
     );
@@ -253,10 +310,12 @@ export async function uploadBulkSlotMedia(projectId, files) {
   for (const f of files) {
     fd.append("files", f);
   }
+  onProgress?.(40);
   return handleJson(
     await fetch(apiUrl(`/api/projects/${projectId}/slots/bulk-media`), {
       method: "POST",
       body: fd,
+      signal,
     })
   );
 }
@@ -371,18 +430,21 @@ export async function syncTemplateState(projectId, { slots, effectClips, overlay
   );
 }
 
-export async function uploadOverlayImage(projectId, file) {
+export async function uploadOverlayImage(projectId, file, { signal, onProgress } = {}) {
   const caps = await getCapabilities();
   if (caps.blobEnabled) {
     const uploaded = await uploadFileToBlob(
       file,
       `vtm/${projectId}/overlays`,
-      caps.blobAccess
+      caps.blobAccess,
+      onProgress,
+      signal
     );
     return handleJson(
       await fetch(apiUrl(`/api/projects/${projectId}/overlays/register-image-blob`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal,
         body: JSON.stringify({
           blobUrl: uploaded.url,
           filename: file.name,
@@ -393,26 +455,31 @@ export async function uploadOverlayImage(projectId, file) {
 
   const fd = new FormData();
   fd.append("file", file);
+  onProgress?.(40);
   return handleJson(
     await fetch(apiUrl(`/api/projects/${projectId}/overlays/upload-image`), {
       method: "POST",
       body: fd,
+      signal,
     })
   );
 }
 
-export async function uploadCustomAudio(projectId, file) {
+export async function uploadCustomAudio(projectId, file, { signal, onProgress } = {}) {
   const caps = await getCapabilities();
   if (caps.blobEnabled) {
     const uploaded = await uploadFileToBlob(
       file,
       `vtm/${projectId}/audio`,
-      caps.blobAccess
+      caps.blobAccess,
+      onProgress,
+      signal
     );
     return handleJson(
       await fetch(apiUrl(`/api/projects/${projectId}/audio/register-blob`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal,
         body: JSON.stringify({
           blobUrl: uploaded.url,
           filename: file.name,
@@ -423,10 +490,12 @@ export async function uploadCustomAudio(projectId, file) {
 
   const fd = new FormData();
   fd.append("file", file);
+  onProgress?.(40);
   return handleJson(
     await fetch(apiUrl(`/api/projects/${projectId}/audio`), {
       method: "POST",
       body: fd,
+      signal,
     })
   );
 }
@@ -435,11 +504,12 @@ export function getSongDownloadUrl(projectId, format = "mp3") {
   return apiUrl(`/api/projects/${projectId}/download-audio?format=${format}`);
 }
 
-export async function startRender(projectId, payload, onProgress) {
+export async function startRender(projectId, payload, onProgress, signal) {
   const res = await fetch(apiUrl(`/api/projects/${projectId}/render`), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    signal,
     body: JSON.stringify(payload),
   });
-  return readNdjsonStream(res, onProgress);
+  return readNdjsonStream(res, onProgress, signal);
 }

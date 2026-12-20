@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { Download, Film, Loader2, Music } from "lucide-react";
+import { Download, Film, Loader2, Music, X } from "lucide-react";
 import { apiUrl, getSongDownloadUrl } from "../api";
 
 const QUALITIES = ["360p", "480p", "720p", "1080p"];
@@ -23,6 +23,7 @@ export default function ExportPanel({
   quality,
   onChangeQuality,
   onExportMp4,
+  onCancelExport,
   renderJob,
   exportedUrl,
   exportedQuality,
@@ -73,10 +74,10 @@ export default function ExportPanel({
         )}
 
         {rendering ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 185 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 230 }}>
             <Loader2
               size={15}
-              style={{ animation: "spin 1s linear infinite", color: "var(--accent)" }}
+              style={{ animation: "spin 1s linear infinite", color: "var(--accent)", flexShrink: 0 }}
             />
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: "0.72rem", marginBottom: 2 }}>
@@ -86,6 +87,17 @@ export default function ExportPanel({
                 <div className="progress-fill" style={{ width: `${renderJob.progress}%` }} />
               </div>
             </div>
+            {onCancelExport && (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                onClick={onCancelExport}
+                title="Cancel video export"
+                style={{ padding: "4px 8px" }}
+              >
+                <X size={13} /> Cancel
+              </button>
+            )}
           </div>
         ) : (
           <button className="btn btn-primary btn-sm" onClick={onExportMp4}>
