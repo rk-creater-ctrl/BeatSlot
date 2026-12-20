@@ -29,6 +29,7 @@ import EditorCanvasPlayer from "./components/EditorCanvasPlayer";
 import EditorTimeline from "./components/EditorTimeline";
 import ExportPanel from "./components/ExportPanel";
 import Header from "./components/Header";
+import InfranixFooter from "./components/InfranixFooter";
 import InspectorPanel from "./components/InspectorPanel";
 import ResourceBin from "./components/ResourceBin";
 import UploadZone from "./components/UploadZone";
@@ -901,16 +902,19 @@ export default function App() {
       )}
 
       {!analysisJob && !template && (
-        <div className="app-upload-wrap">
-          <UploadZone
-            onUploadFile={handleAnalyzeUpload}
-            onTryDemo={handleTryDemo}
-            recentProjects={recentProjects}
-            onOpenProject={handleOpenRecent}
-            onDeleteProject={handleDeleteRecent}
-            busy={Boolean(analysisJob)}
-          />
-        </div>
+        <>
+          <div className="app-upload-wrap">
+            <UploadZone
+              onUploadFile={handleAnalyzeUpload}
+              onTryDemo={handleTryDemo}
+              recentProjects={recentProjects}
+              onOpenProject={handleOpenRecent}
+              onDeleteProject={handleDeleteRecent}
+              busy={Boolean(analysisJob)}
+            />
+          </div>
+          <InfranixFooter />
+        </>
       )}
 
       {!analysisJob && template && (
